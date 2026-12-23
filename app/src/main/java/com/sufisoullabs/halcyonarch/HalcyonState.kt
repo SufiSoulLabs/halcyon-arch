@@ -2,10 +2,17 @@ package com.sufisoullabs.halcyonarch
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Calendar
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 enum class WeatherKind { CLEAR, RAIN, SNOW }
 
@@ -26,6 +33,8 @@ data class HalcyonConfig(
     val weatherKind: WeatherKind = WeatherKind.CLEAR,
     val weatherLabel: String = "Clear",
     val forceWeatherPreview: Boolean = false,
+    val hasCustomBg: Boolean = false,
+    val customBgVersion: Long = 0L,
 )
 
 /**
@@ -94,6 +103,8 @@ object HalcyonStore {
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    fun customBgFile(ctx: Context): File = File(ctx.applicationContext.filesDir, "custom_bg.webp")
+
     fun load(ctx: Context): HalcyonConfig {
         val p = prefs(ctx)
         return HalcyonConfig(
@@ -108,6 +119,8 @@ object HalcyonStore {
             weatherKind = runCatching { WeatherKind.valueOf(p.getString("weather_kind", "CLEAR") ?: "CLEAR") }.getOrDefault(WeatherKind.CLEAR),
             weatherLabel = p.getString("weather_label", "Clear") ?: "Clear",
             forceWeatherPreview = p.getBoolean("force_weather", false),
+            hasCustomBg = p.getBoolean("has_custom_bg", false) && customBgFile(ctx).isFile,
+            customBgVersion = p.getLong("custom_bg_ver", 0L),
         )
     }
 
@@ -125,9 +138,41 @@ object HalcyonStore {
             .putString("weather_kind", next.weatherKind.name)
             .putString("weather_label", next.weatherLabel)
             .putBoolean("force_weather", next.forceWeatherPreview)
+            .putBoolean("has_custom_bg", next.hasCustomBg)
+            .putLong("custom_bg_ver", next.customBgVersion)
             .apply()
         notifyConfigChanged()
         return next
+    }
+
+    /** Copies the user's chosen Gallery photo into private storage (handles EXIF rotation via ImageDecoder). */
+    fun saveCustomBackground(ctx: Context, uri: Uri): Boolean = runCatching {
+        val src = ImageDecoder.createSource(ctx.contentResolver, uri)
+        val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val maxSide = max(info.size.width, info.size.height)
+            if (maxSide > 1440) {
+                val scale = 1440f / maxSide.toFloat()
+                decoder.setTargetSize(
+                    (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                    (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                )
+            }
+        }
+        try {
+            FileOutputStream(customBgFile(ctx)).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, 90, fos)
+            }
+        } finally {
+            bmp.recycle()
+        }
+        update(ctx) { it.copy(hasCustomBg = true, customBgVersion = System.currentTimeMillis()) }
+        true
+    }.getOrDefault(false)
+
+    fun clearCustomBackground(ctx: Context) {
+        customBgFile(ctx).delete()
+        update(ctx) { it.copy(hasCustomBg = false, customBgVersion = System.currentTimeMillis()) }
     }
 
     fun dispatchPortalTap(isSky: Boolean, normX: Float = 0.5f, normY: Float = if (isSky) 0.26f else 0.64f) {

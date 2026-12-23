@@ -51,6 +51,7 @@ class HalcyonArchRenderer(private val context: Context) {
     private var cachedWallWorld = -1
     private var cachedWallW = 0
     private var cachedWallH = 0
+    private var cachedCustomBgVersion = -1L
 
     // Interactive state
     private var timeSec = 0f
@@ -60,6 +61,7 @@ class HalcyonArchRenderer(private val context: Context) {
     private var beatPulse = 0f
     private var musicActive = false
     private var lastMusicCheckMs = 0L
+    private var lastDragRippleMs = 0L
     private var tiltX = 0f
     private var tiltY = 0f
     private var targetTiltX = 0f
@@ -101,6 +103,9 @@ class HalcyonArchRenderer(private val context: Context) {
         targetTiltY = ty.coerceIn(-1f, 1f)
     }
 
+    fun isInsideArch(screenX: Float, screenY: Float): Boolean =
+        archOuterRect.width() > 1f && archOuterRect.contains(screenX, screenY)
+
     fun summonMeteor(normX: Float = 0.5f, normY: Float = 0.26f) {
         userMeteor[0] = (normX - 0.5f) * 0.58f
         userMeteor[1] = (0.14f + (0.5f - normY) * 0.45f).coerceIn(0.12f, 0.42f)
@@ -122,13 +127,28 @@ class HalcyonArchRenderer(private val context: Context) {
         spawnLakeRipple(normX, max(0.58f, normY), archW, archH)
     }
 
-    fun handleScreenTap(screenX: Float, screenY: Float) {
+    fun handleScreenTap(screenX: Float, screenY: Float): Boolean {
         val r = lastArchRect
-        if (r.width() <= 1f || r.height() <= 1f) return
-        if (!r.contains(screenX, screenY)) return
+        if (r.width() <= 1f || r.height() <= 1f) return false
+        if (!r.contains(screenX, screenY)) return false
         val nx = ((screenX - r.left) / r.width()).coerceIn(0f, 1f)
         val ny = ((screenY - r.top) / r.height()).coerceIn(0f, 1f)
         if (ny < 0.52f) summonMeteor(nx, ny) else releaseLantern(nx, ny, r.width(), r.height())
+        return true
+    }
+
+    /** Gently ripples the lake under a moving finger while playing in the floating arch. */
+    fun handleScreenDrag(screenX: Float, screenY: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastDragRippleMs < 135L) return
+        val r = lastArchRect
+        if (r.width() <= 1f || r.height() <= 1f || !r.contains(screenX, screenY)) return
+        val nx = ((screenX - r.left) / r.width()).coerceIn(0f, 1f)
+        val ny = ((screenY - r.top) / r.height()).coerceIn(0f, 1f)
+        if (ny >= 0.52f) {
+            lastDragRippleMs = now
+            spawnLakeRipple(nx, ny, r.width(), r.height())
+        }
     }
 
     private fun spawnLakeRipple(normX: Float, normY: Float, archW: Float, archH: Float) {
@@ -167,10 +187,47 @@ class HalcyonArchRenderer(private val context: Context) {
         }
     }
 
-    private fun ensureCachedWallpaper(worldId: Int, w: Int, h: Int) {
-        if (cachedWall != null && cachedWallWorld == worldId && cachedWallW == w && cachedWallH == h) return
+    private fun ensureCachedWallpaper(worldId: Int, w: Int, h: Int, config: HalcyonConfig) {
+        val bgKey = if (config.hasCustomBg) config.customBgVersion else -1L
+        if (cachedWall != null && cachedWallWorld == worldId && cachedWallW == w &&
+            cachedWallH == h && cachedCustomBgVersion == bgKey
+        ) return
         cachedWall?.recycle()
-        // Tiny 1/6 scale pre-blurred canvas -> ultra-soft editorial wash with ~0.2 MB RAM & 0% per-frame blur CPU!
+        cachedWall = null
+
+        // Option A: crisp center-cropped custom wallpaper photo chosen by the user from Gallery!
+        val customFile = HalcyonStore.customBgFile(context)
+        if (config.hasCustomBg && customFile.isFile) {
+            val raw = BitmapFactory.decodeFile(customFile.absolutePath)
+            if (raw != null) {
+                val outW = min(w, 1080).coerceAtLeast(120)
+                val outH = min(h, 2400).coerceAtLeast(120)
+                val off = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                val c = Canvas(off)
+                val srcAspect = raw.width.toFloat() / raw.height.toFloat().coerceAtLeast(1f)
+                val dstAspect = outW.toFloat() / outH.toFloat().coerceAtLeast(1f)
+                if (srcAspect > dstAspect) {
+                    val cropW = (raw.height * dstAspect).toInt().coerceIn(1, raw.width)
+                    val x0 = (raw.width - cropW) / 2
+                    srcRect.set(x0, 0, x0 + cropW, raw.height)
+                } else {
+                    val cropH = (raw.width / dstAspect).toInt().coerceIn(1, raw.height)
+                    val y0 = (raw.height - cropH) / 2
+                    srcRect.set(0, y0, raw.width, y0 + cropH)
+                }
+                dstRectF.set(0f, 0f, outW.toFloat(), outH.toFloat())
+                c.drawBitmap(raw, srcRect, dstRectF, wallPaint)
+                raw.recycle()
+                cachedWall = off
+                cachedWallWorld = worldId
+                cachedWallW = w
+                cachedWallH = h
+                cachedCustomBgVersion = bgKey
+                return
+            }
+        }
+
+        // Default: tiny 1/6 scale pre-blurred editorial wash (~0.2 MB RAM & 0% per-frame blur CPU)
         val sw = max(72, w / 6)
         val sh = max(144, h / 6)
         val off = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
@@ -188,7 +245,6 @@ class HalcyonArchRenderer(private val context: Context) {
             c.drawBitmap(bmp, srcRect, dstRectF, p)
         }
 
-        // Gentle dark atmospheric veil so the Museum Arch glows like a jewel
         val veilPaint = Paint().apply {
             shader = LinearGradient(
                 0f, 0f, 0f, sh.toFloat(),
@@ -203,6 +259,7 @@ class HalcyonArchRenderer(private val context: Context) {
         cachedWallWorld = worldId
         cachedWallW = w
         cachedWallH = h
+        cachedCustomBgVersion = bgKey
     }
 
     private fun computeCameraBasis(): Triple<FloatArray, FloatArray, FloatArray> {
@@ -222,7 +279,15 @@ class HalcyonArchRenderer(private val context: Context) {
         return Triple(fwd, right, up)
     }
 
-    fun render(canvas: Canvas, width: Int, height: Int, dtSec: Float, config: HalcyonConfig, xPageOffsetPx: Float = 0f) {
+    fun render(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        dtSec: Float,
+        config: HalcyonConfig,
+        xPageOffsetPx: Float = 0f,
+        drawBackground: Boolean = true,
+    ) {
         if (width <= 0 || height <= 0) return
         val dt = dtSec.coerceIn(0f, 0.05f)
         val hour = HalcyonLogic.currentHourOfDay()
@@ -236,7 +301,9 @@ class HalcyonArchRenderer(private val context: Context) {
         val musicRgb = HalcyonLogic.musicGlowRgb(worldId)
 
         ensureWorldLoaded(worldId)
-        ensureCachedWallpaper(worldId, width, height)
+        if (drawBackground) {
+            ensureCachedWallpaper(worldId, width, height, config)
+        }
 
         // Advance motion state
         timeSec += dt
@@ -257,16 +324,20 @@ class HalcyonArchRenderer(private val context: Context) {
             beatPulse *= max(0f, 1f - dt * 5f)
         }
 
-        // 1. Draw cached atmospheric blurred wallpaper (0% shader cost!)
-        cachedWall?.let { wall ->
-            val pad = width * 0.04f
-            dstRectF.set(-pad - tiltX * 14f, -pad - tiltY * 12f, width + pad - tiltX * 14f, height + pad - tiltY * 12f)
-            canvas.drawBitmap(wall, null, dstRectF, wallPaint)
+        // 1. Draw cached wallpaper (user's chosen photo or soft Halcyon wash) unless floating popup mode
+        if (drawBackground) {
+            cachedWall?.let { wall ->
+                val pad = if (config.hasCustomBg) width * 0.015f else width * 0.04f
+                val txShift = if (config.hasCustomBg) tiltX * 6f else tiltX * 14f
+                val tyShift = if (config.hasCustomBg) tiltY * 5f else tiltY * 12f
+                dstRectF.set(-pad - txShift, -pad - tyShift, width + pad - txShift, height + pad - tyShift)
+                canvas.drawBitmap(wall, null, dstRectF, wallPaint)
+            }
         }
 
         // 2. Compute Museum Arch geometry (proportional ~1:1.27 cathedral gallery arch)
         val archW = width * config.archWidthFrac
-        val archH = min(archW * 1.27f, height * 0.56f)
+        val archH = min(archW * 1.27f, height * (if (drawBackground) 0.56f else 0.72f))
         val cx = width * 0.5f + xPageOffsetPx
         val cy = height * config.archCenterY
         archOuterRect.set(cx - archW * 0.5f, cy - archH * 0.5f, cx + archW * 0.5f, cy + archH * 0.5f)

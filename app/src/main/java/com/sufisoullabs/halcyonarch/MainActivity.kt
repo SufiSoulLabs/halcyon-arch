@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -25,6 +26,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 /**
  * Minimal OxygenOS-friendly setup & live interactive preview screen.
@@ -32,12 +34,16 @@ import android.widget.Toast
  */
 class MainActivity : Activity() {
 
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
     private lateinit var previewView: LiveArchPreviewView
     private lateinit var statusText: TextView
     private lateinit var worldButtons: List<Pair<Int, Button>>
     private lateinit var finishButtons: List<Pair<ArchFinish, Button>>
     private lateinit var fpsButtons: List<Pair<Int, Button>>
     private lateinit var weatherPreviewBtn: Button
+    private lateinit var pickBgBtn: Button
+    private lateinit var clearBgBtn: Button
     private lateinit var cityInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,7 +77,7 @@ class MainActivity : Activity() {
         }
         col.addView(statusText)
 
-        // Live Interactive AGSL Preview Card (tap sky -> meteor, tap lake -> lantern!)
+        // Live Interactive AGSL Preview Card (shows your custom wallpaper behind the arch if picked!)
         previewView = LiveArchPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 340.dp()).apply {
                 bottomMargin = 16.dp()
@@ -81,8 +87,8 @@ class MainActivity : Activity() {
         }
         col.addView(previewView)
 
-        // Primary CTA: Pin True Standalone Living Arch Widget (floats over your own wallpaper!)
-        col.addView(actionButton("Pin Living Arch Widget (4×3)", primary = true) {
+        // Mode 1: Tap-to-Play Widget (keeps system wallpaper untouched; tap widget to pop open 60fps arch!)
+        col.addView(actionButton("1. Add Tap-to-Play Widget (4×3)", primary = true) {
             val mgr = AppWidgetManager.getInstance(this)
             val provider = ComponentName(this, ArchPortalWidgetProvider::class.java)
             if (mgr.isRequestPinAppWidgetSupported) {
@@ -94,8 +100,20 @@ class MainActivity : Activity() {
             (layoutParams as LinearLayout.LayoutParams).bottomMargin = 10.dp()
         })
 
-        // Secondary CTA: Optional 60fps Live Wallpaper Mode (adds phone-tilt gyro & live music beats)
-        col.addView(actionButton("Optional: Set as Live Wallpaper (Tilt + Music)", primary = false) {
+        // Mode 2: Always-Live Home Screen over YOUR own Gallery photo (zero permissions via System Photo Picker!)
+        col.addView(sectionLabel("2. Always-Live Home Screen (use your own wallpaper photo)"))
+        val bgRow = rowLayout(10.dp())
+        pickBgBtn = pillButton("Pick Wallpaper Photo") { launchPhotoPicker() }
+        clearBgBtn = pillButton("Use Halcyon Glow") {
+            HalcyonStore.clearCustomBackground(this)
+            Toast.makeText(this, "Switched back to Halcyon glow backdrop", Toast.LENGTH_SHORT).show()
+            refreshUi()
+        }
+        bgRow.addView(pickBgBtn)
+        bgRow.addView(clearBgBtn)
+        col.addView(bgRow)
+
+        col.addView(actionButton("Set Always-Live Home Screen (Tilt + Music)", primary = false) {
             val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
                 putExtra(
                     WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
@@ -131,9 +149,9 @@ class MainActivity : Activity() {
         col.addView(finishRow)
         finishButtons = listOf(ArchFinish.OBSIDIAN to fbObs, ArchFinish.TRAVERTINE to fbTrav)
 
-        // Arch Position & Size (aligns cleanly to OnePlus Nord CE 6 Lite grid)
+        // Arch Position & Size (for Always-Live Home Screen mode)
         val cfg = HalcyonStore.load(this)
-        col.addView(sectionLabel("Arch Vertical Position (align to your home grid)"))
+        col.addView(sectionLabel("Always-Live Arch Position & Width"))
         col.addView(SeekBar(this).apply {
             max = 34 // maps 0.28..0.62
             progress = ((cfg.archCenterY - 0.28f) * 100f).toInt().coerceIn(0, 34)
@@ -141,8 +159,6 @@ class MainActivity : Activity() {
                 updateCfg { it.copy(archCenterY = 0.28f + p / 100f) }
             })
         })
-
-        col.addView(sectionLabel("Arch Width"))
         col.addView(SeekBar(this).apply {
             max = 32 // maps 0.58..0.90
             progress = ((cfg.archWidthFrac - 0.58f) * 100f).toInt().coerceIn(0, 32)
@@ -152,7 +168,7 @@ class MainActivity : Activity() {
         })
 
         // Weather City (Open-Meteo, zero API key)
-        col.addView(sectionLabel("Real Weather (Open-Meteo · 60 min Doze-friendly sync)"))
+        col.addView(sectionLabel("Real Weather (Open-Meteo · hourly sync)"))
         val cityRow = rowLayout(8.dp())
         cityInput = EditText(this).apply {
             setText(cfg.city)
@@ -207,7 +223,7 @@ class MainActivity : Activity() {
         })
 
         col.addView(TextView(this).apply {
-            text = "Standalone Living Widget floats over your wallpaper at 0% app CPU. Tap upper sky to cycle worlds & summon a meteor, or tap lower lake for ripples."
+            text = "Tap the home-screen widget anytime to pop open the 60fps interactive Arch, or pick your Gallery photo above for an always-live home screen."
             textSize = 12f
             setTextColor(Color.parseColor("#7D859E"))
             setPadding(0, 2.dp(), 0, 0)
@@ -215,6 +231,37 @@ class MainActivity : Activity() {
 
         setContentView(root)
         refreshUi()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchPhotoPicker() {
+        val pickIntent = Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
+        val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        runCatching { startActivityForResult(pickIntent, REQ_PICK_BG) }
+            .onFailure { runCatching { startActivityForResult(fallback, REQ_PICK_BG) } }
+    }
+
+    @Deprecated("Pure Activity photo picker callback without AndroidX ActivityResult bloat")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_BG && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            Toast.makeText(this, "Applying your wallpaper photo…", Toast.LENGTH_SHORT).show()
+            ioExecutor.execute {
+                val ok = HalcyonStore.saveCustomBackground(this, uri)
+                runOnUiThread {
+                    if (ok) {
+                        Toast.makeText(this, "Wallpaper photo set! Tap 'Set Always-Live Home Screen'", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "Could not load that image", Toast.LENGTH_SHORT).show()
+                    }
+                    refreshUi()
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -241,11 +288,19 @@ class MainActivity : Activity() {
         val musicText = if (audioMgr?.isMusicActive == true) "♫ Music active" else "♫ Auto music sync ready"
         statusText.text = "${HalcyonStore.worldName(activeWorld)} · ${cfg.city} (${cfg.weatherLabel}) · $musicText"
 
+        stylePill(pickBgBtn, cfg.hasCustomBg)
+        pickBgBtn.text = if (cfg.hasCustomBg) "Change Photo ✓" else "Pick Wallpaper Photo"
+        stylePill(clearBgBtn, !cfg.hasCustomBg)
+
         for ((id, btn) in worldButtons) stylePill(btn, cfg.worldMode == id)
         for ((f, btn) in finishButtons) stylePill(btn, cfg.finish == f)
         for ((fps, btn) in fpsButtons) stylePill(btn, cfg.fpsCap == fps)
         stylePill(weatherPreviewBtn, cfg.forceWeatherPreview)
         weatherPreviewBtn.text = if (cfg.forceWeatherPreview) "Weather Effect Preview: ON" else "Preview Weather Effect"
+    }
+
+    companion object {
+        private const val REQ_PICK_BG = 701
     }
 
     private fun sectionLabel(text: String): TextView {

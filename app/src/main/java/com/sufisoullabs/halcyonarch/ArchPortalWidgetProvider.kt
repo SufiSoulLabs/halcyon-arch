@@ -141,8 +141,8 @@ class ArchPortalWidgetProvider : AppWidgetProvider() {
                 views.addView(R.id.arch_flipper, frame)
             }
             views.setInt(R.id.arch_flipper, "setFlipInterval", ArchWidgetRenderer.FRAME_INTERVAL_MS)
-            views.setOnClickPendingIntent(R.id.zone_sky, tapPendingIntent(context, HalcyonStore.ACTION_SKY_TAP, 101))
-            views.setOnClickPendingIntent(R.id.zone_lake, tapPendingIntent(context, HalcyonStore.ACTION_LAKE_TAP, 102))
+            views.setOnClickPendingIntent(R.id.zone_sky, playPopupIntent(context, ArchPlayActivity.ZONE_SKY, 201))
+            views.setOnClickPendingIntent(R.id.zone_lake, playPopupIntent(context, ArchPlayActivity.ZONE_LAKE, 202))
 
             for (id in appWidgetIds) {
                 mgr.updateAppWidget(id, views)
@@ -150,9 +150,12 @@ class ArchPortalWidgetProvider : AppWidgetProvider() {
             lastPushedSignature = loop.signature
         }
 
-        private fun tapPendingIntent(ctx: Context, action: String, reqCode: Int): PendingIntent {
-            val intent = Intent(ctx, ArchPortalWidgetProvider::class.java).setAction(action)
-            return PendingIntent.getBroadcast(
+        private fun playPopupIntent(ctx: Context, zone: String, reqCode: Int): PendingIntent {
+            val intent = Intent(ctx, ArchPlayActivity::class.java).apply {
+                putExtra(ArchPlayActivity.EXTRA_START_ZONE, zone)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            return PendingIntent.getActivity(
                 ctx,
                 reqCode,
                 intent,

@@ -29,6 +29,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Tap-to-Play Floating 60fps Interactive Museum Arch (launched directly from widget) -->
+        <activity
+            android:name=".ArchPlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.HalcyonPopup" />
+
         <!-- Hardware-Accelerated AGSL Live Wallpaper Service (0% CPU when hidden) -->
         <service
             android:name=".HalcyonWallpaperService"

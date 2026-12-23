@@ -13,8 +13,8 @@ android {
         // AGSL RuntimeShader requires Android 13 (API 33); target runs natively on OxygenOS 16 / Android 16
         minSdk = 33
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.2"
+        versionCode = 6
+        versionName = "1.2.0"
     }
 
     signingConfigs {
