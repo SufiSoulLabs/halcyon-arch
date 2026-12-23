@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature
+        android:name="android.software.live_wallpaper"
+        android:required="true" />
+
+    <!-- Only used for optional Open-Meteo weather fetch (no tracking, no GPS) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.HalcyonArch">
+
+        <!-- Setup & Live Preview Activity -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Hardware-Accelerated AGSL Live Wallpaper Service (0% CPU when hidden) -->
+        <service
+            android:name=".HalcyonWallpaperService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/wallpaper_halcyon" />
+        </service>
+
+        <!-- Zero-Mic Passive Music Sync (Spotify, YT Music, Apple Music, etc.) -->
+        <service
+            android:name=".MediaSyncListener"
+            android:exported="true"
+            android:label="@string/music_sync_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Doze-friendly Periodic Open-Meteo Weather Job -->
+        <service
+            android:name=".WeatherJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Transparent 2-Zone Museum Arch Portal Widget (reserves icon grid space + forwards sky/lake taps) -->
+        <receiver
+            android:name=".ArchPortalWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.sufisoullabs.halcyonarch.ACTION_SKY_TAP" />
+                <action android:name="com.sufisoullabs.halcyonarch.ACTION_LAKE_TAP" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/arch_widget_info" />
+        </receiver>
+    </application>
+</manifest>

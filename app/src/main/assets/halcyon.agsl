@@ -1,0 +1,428 @@
+uniform shader uSkyTex;
+uniform float2 uResolution;
+uniform float2 uTexSize;
+uniform float uTime;
+uniform float3 uCameraPos;
+uniform float3 uCameraRight;
+uniform float3 uCameraUp;
+uniform float3 uCameraForward;
+uniform float uFovTan;
+uniform float uWorld;      // 0 = Momiji Mist, 1 = Ember Lagoon, 2 = Fuji Sakura
+uniform float uWeather;    // 0..1 active rain/snow/starfall mix
+uniform float uPulse;      // 0..1 music beat / breathing accent
+uniform float3 uSongTint;  // subtle dominant tint from playing album art
+uniform float uDayTint;    // -1 (deep night) .. 0 (neutral) .. +1 (bright day)
+uniform float4 uRipple0;
+uniform float4 uRipple1;
+uniform float4 uRipple2;
+uniform float4 uRipple3;
+uniform float4 uUserMeteor;
+
+const float PI = 3.14159265359;
+
+float sq(float x) { return x * x; }
+
+float hash12(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float noise2(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash12(i), hash12(i + float2(1.0, 0.0)), u.x),
+        mix(hash12(i + float2(0.0, 1.0)), hash12(i + float2(1.0, 1.0)), u.x),
+        u.y
+    );
+}
+
+// Smooth 0.1 Hz 4:6 breath wave
+float breath46(float t) {
+    float p = fract(t * 0.1);
+    return p < 0.4
+        ? 0.5 - 0.5 * cos(PI * p / 0.4)
+        : 0.5 + 0.5 * cos(PI * (p - 0.4) / 0.6);
+}
+
+// Sample BitmapShader in normalized UV (v=0 bottom, v=1 top; BitmapShader has y=0 at top)
+float3 evalSky(float2 uv) {
+    float2 px = float2(clamp(uv.x, 0.002, 0.998) * uTexSize.x, clamp(1.0 - uv.y, 0.002, 0.998) * uTexSize.y);
+    return uSkyTex.eval(px).rgb;
+}
+
+// 5-tap Contrast-Adaptive Sharpening tuned for 1376x768 Halcyon plates
+float3 sampleSkySharp(float2 uv, float amount) {
+    float2 stepUv = float2(1.0 / max(uTexSize.x, 1.0), 1.0 / max(uTexSize.y, 1.0));
+    float3 c = evalSky(uv);
+    float3 n = evalSky(uv + float2(0.0, stepUv.y));
+    float3 s = evalSky(uv - float2(0.0, stepUv.y));
+    float3 e = evalSky(uv + float2(stepUv.x, 0.0));
+    float3 w = evalSky(uv - float2(stepUv.x, 0.0));
+    float3 mn = min(c, min(min(n, s), min(e, w)));
+    float3 mx = max(c, max(max(n, s), max(e, w)));
+    float3 blur = (n + s + e + w) * 0.25;
+    float3 contrast = clamp(1.0 - (mx - mn) * 1.45, 0.25, 1.0);
+    return clamp(c + (c - blur) * amount * contrast, mn * 0.96, mx * 1.04);
+}
+
+float3 samplePortraitSky(float3 dir, float azSpan, float elevSpan, float vBottom, float vTop, float3 zenithCol, float driftSpeed, bool isRefl) {
+    float az = atan(dir.x, -dir.z + 1e-4);
+    float rawU = 0.5 + (az / azSpan) + uTime * driftSpeed;
+    float triU = abs(fract(rawU * 0.5) * 2.0 - 1.0);
+    float u = mix(0.015, 0.985, triU);
+    float elev = clamp(asin(clamp(dir.y, 0.0, 1.0)) / elevSpan, 0.0, 1.0);
+    float v = mix(vBottom, vTop, pow(max(elev, 0.0001), 0.92));
+    float3 painted = isRefl ? evalSky(float2(u, v)) : sampleSkySharp(float2(u, v), 0.50);
+    float poleBlend = smoothstep(0.92, 1.08, asin(clamp(dir.y, 0.0, 1.0)) / elevSpan);
+    return mix(painted, zenithCol, poleBlend);
+}
+
+float3 computeShootingStar(float3 dir, float period, float phaseOffset) {
+    if (dir.y < 0.06) return float3(0.0);
+    float raw = uTime / period + phaseOffset;
+    float cycle = fract(raw);
+    if (cycle > 0.24) return float3(0.0);
+    float meteorT = cycle / 0.24;
+    float seed = floor(raw);
+    float startX = (hash12(float2(seed, 3.1)) - 0.5) * 0.55;
+    float startY = 0.20 + hash12(float2(seed, 7.4)) * 0.24;
+    float dirSign = hash12(float2(seed, 5.3)) > 0.5 ? 1.0 : -1.0;
+    float az = atan(dir.x, -dir.z + 1e-4);
+    float2 head = float2(startX + dirSign * meteorT * 0.48, startY - meteorT * 0.16);
+    float dx = mod(az - head.x + PI, 2.0 * PI) - PI;
+    float2 rel = float2(dx, dir.y - head.y);
+    float2 tailDir = normalize(float2(-dirSign * 0.48, 0.16));
+    float along = dot(rel, tailDir);
+    float perp = abs(rel.x * tailDir.y - rel.y * tailDir.x);
+    float core = exp(-perp * 360.0) * smoothstep(0.24, 0.0, along) * smoothstep(-0.004, 0.002, along);
+    float aura = exp(-perp * 100.0) * smoothstep(0.20, 0.0, along) * smoothstep(-0.006, 0.004, along) * 0.34;
+    float headGlow = exp(-length(rel) * 165.0) * 1.1;
+    return float3(1.0, 0.97, 0.92) * (core * 1.5 + aura + headGlow) * sin(meteorT * PI);
+}
+
+float3 computeUserMeteor(float3 dir) {
+    float age = uTime - uUserMeteor.z;
+    if (dir.y < 0.03 || age <= 0.0 || age > 2.2) return float3(0.0);
+    float t = age / 2.2;
+    float dirSign = uUserMeteor.w >= 0.0 ? 1.0 : -1.0;
+    float az = atan(dir.x, -dir.z + 1e-4);
+    float2 head = float2(uUserMeteor.x + dirSign * t * 0.52, uUserMeteor.y - t * 0.15);
+    float dx = mod(az - head.x + PI, 2.0 * PI) - PI;
+    float2 rel = float2(dx, dir.y - head.y);
+    float2 tailDir = normalize(float2(-dirSign * 0.52, 0.15));
+    float along = dot(rel, tailDir);
+    float perp = abs(rel.x * tailDir.y - rel.y * tailDir.x);
+    float core = exp(-perp * 320.0) * smoothstep(0.28, 0.0, along) * smoothstep(-0.005, 0.003, along);
+    float aura = exp(-perp * 90.0) * smoothstep(0.24, 0.0, along) * smoothstep(-0.008, 0.005, along) * 0.42;
+    float headGlow = exp(-length(rel) * 145.0) * 1.25;
+    return float3(1.0, 0.96, 0.90) * (core * 1.6 + aura + headGlow) * sin(t * PI);
+}
+
+float computeWaterGlints(float2 wp, float3 waterN, float3 rd, float3 lightDir, float dist) {
+    float3 halfV = normalize(lightDir - rd);
+    float specBase = pow(max(dot(waterN, halfV), 0.0), 42.0);
+    if (specBase < 0.02) return 0.0;
+    float2 gA = wp * 1.35 + float2(uTime * 0.28, -uTime * 0.22);
+    float2 gB = wp * 2.40 + float2(-uTime * 0.24, uTime * 0.31);
+    float sA = smoothstep(0.75, 0.985, noise2(gA));
+    float sB = smoothstep(0.77, 0.99, noise2(gB));
+    float glint = pow(max(sA * sB, 0.0001), 0.75) * (0.65 + 0.35 * sin(uTime * 3.8 + wp.x * 2.1 + wp.y * 1.9));
+    float distMask = smoothstep(2.5, 14.0, dist) * exp(-dist * 0.011);
+    return glint * specBase * distMask;
+}
+
+float3 addSingleRipple(float2 wp, float4 rip) {
+    if (rip.w <= 0.001) return float3(0.0);
+    float age = uTime - rip.z;
+    if (age <= 0.0 || age >= 8.0) return float3(0.0);
+    float2 delta = wp - rip.xy;
+    float d = length(delta);
+    float waveFront = age * 2.7;
+    float band = exp(-sq((d - waveFront) * 0.85));
+    float decay = exp(-age * 0.48) * rip.w;
+    float osc = cos((d - waveFront) * 6.2);
+    float amp = band * osc * decay * 0.095;
+    float2 rDir = delta / max(d, 0.001);
+    float glow = band * (0.55 + 0.45 * max(osc, 0.0)) * decay;
+    return float3(rDir.x * amp, rDir.y * amp, glow);
+}
+
+// Returns float4(waterNormal.xyz, rippleGlow)
+float4 computeWaterSurface(float2 wp, float dist, float waveAmp, float rainEnable) {
+    float calmFade = exp(-dist * 0.020);
+    float e = 0.14;
+    float2 w0 = wp * 0.085 + float2(uTime * 0.045, -uTime * 0.032);
+    float2 w1 = wp * 0.22 + float2(uTime * 0.10, -uTime * 0.06);
+    float2 w2 = wp * 0.52 + float2(-uTime * 0.08, uTime * 0.09);
+
+    float h0 = noise2(w0) * 0.36 + noise2(w1) * 0.36 + noise2(w2) * 0.20;
+    float hx = noise2(w0 + float2(e, 0.0)) * 0.36 + noise2(w1 + float2(e, 0.0)) * 0.36 + noise2(w2 + float2(e, 0.0)) * 0.20;
+    float hz = noise2(w0 + float2(0.0, e)) * 0.36 + noise2(w1 + float2(0.0, e)) * 0.36 + noise2(w2 + float2(0.0, e)) * 0.20;
+
+    float dHx = (hx - h0) / e * waveAmp * (1.0 + uPulse * 0.55) * calmFade;
+    float dHz = (hz - h0) / e * waveAmp * (1.0 + uPulse * 0.55) * calmFade;
+    float rippleGlow = 0.0;
+
+    float rainMix = uWeather * rainEnable * exp(-dist * 0.026);
+    if (rainMix > 0.02) {
+        for (int r = 0; r < 2; r++) {
+            float scale = r == 0 ? 0.36 : 0.54;
+            float2 cell = floor(wp * scale);
+            float2 local = fract(wp * scale) - 0.5;
+            float rnd = hash12(cell + float(r) * 19.3);
+            float phase = fract(uTime * (0.50 + rnd * 0.22) + rnd * 6.0);
+            float2 center = (float2(hash12(cell + 3.1), hash12(cell + 7.7)) - 0.5) * 0.52;
+            float2 delta = local - center;
+            float d = length(delta);
+            float radius = phase * 0.44;
+            float ring = exp(-sq((d - radius) * 26.0)) * (1.0 - phase) * smoothstep(0.0, 0.06, phase);
+            float2 rDir = delta / max(d, 0.001);
+            dHx += rDir.x * ring * 0.024 * rainMix;
+            dHz += rDir.y * ring * 0.024 * rainMix;
+            rippleGlow += ring * 0.34 * rainMix;
+        }
+    }
+
+    float3 r0 = addSingleRipple(wp, uRipple0);
+    float3 r1 = addSingleRipple(wp, uRipple1);
+    float3 r2 = addSingleRipple(wp, uRipple2);
+    float3 r3 = addSingleRipple(wp, uRipple3);
+    dHx += r0.x + r1.x + r2.x + r3.x;
+    dHz += r0.y + r1.y + r2.y + r3.y;
+    rippleGlow += r0.z + r1.z + r2.z + r3.z;
+
+    rippleGlow = clamp(rippleGlow, 0.0, 1.25) * exp(-dist * 0.011);
+    return float4(normalize(float3(-dHx, 1.0, -dHz)), rippleGlow);
+}
+
+// Gentle solar tint keeping painted brushstrokes intact across 24 hours
+float3 applyDaylight(float3 col) {
+    float nightAmt = clamp(-uDayTint, 0.0, 1.0);
+    float warmAmt  = clamp(uDayTint, 0.0, 1.0);
+    float3 nightC  = col * float3(0.76, 0.84, 1.02);
+    float3 warmC   = col * float3(1.05, 1.01, 0.96);
+    float3 c = mix(col, nightC, nightAmt * 0.45);
+    return mix(c, warmC, warmAmt * 0.35);
+}
+
+// ---- WORLD 0: MOMIJI MIST ----
+float3 renderMomijiSky(float3 dir, bool isRefl) {
+    float3 zenith = float3(0.11, 0.12, 0.29);
+    float3 sky = samplePortraitSky(dir, 0.96, 0.56, 0.02, 0.985, zenith, 0.0012, isRefl);
+    if (!isRefl && dir.y > 0.20) {
+        float2 sp = dir.xz / (dir.y + 0.35) * 38.0;
+        float2 cell = floor(sp);
+        float2 f = fract(sp) - 0.5;
+        float tw = 0.5 + 0.5 * sin(uTime * 0.72 + hash12(cell) * 36.0);
+        float dm = smoothstep(0.955, 0.994, hash12(cell + float2(2.3, 8.1))) * smoothstep(0.20, 0.02, length(f));
+        sky += float3(0.99, 0.93, 0.82) * dm * tw * 0.55 * smoothstep(0.20, 0.44, dir.y);
+    }
+    sky = mix(sky, float3(0.46, 0.38, 0.46), uWeather * 0.14);
+    sky += (computeShootingStar(dir, 10.5, 0.28) + computeShootingStar(dir, 16.5, 0.74) * 0.82 + computeUserMeteor(dir))
+         * float3(1.0, 0.90, 0.70) * (isRefl ? 0.92 : 1.0);
+    return applyDaylight(sky);
+}
+
+float3 renderMomiji(float3 ro, float3 rd) {
+    if (rd.y >= 0.0) return renderMomijiSky(rd, false);
+    float tWater = -ro.y / min(rd.y, -0.0005);
+    float3 hitPos = ro + rd * tWater;
+    float dist = length(hitPos.xz - ro.xz);
+    float4 surf = computeWaterSurface(hitPos.xz, dist, 0.0044, 1.0);
+    float3 waterN = surf.xyz;
+    float rippleGlow = surf.w;
+    float3 reflDir = reflect(rd, waterN);
+    reflDir.y = abs(reflDir.y) + 0.001;
+    float3 reflection = renderMomijiSky(normalize(reflDir), true);
+
+    float3 inkLake = mix(float3(0.07, 0.08, 0.17), float3(0.24, 0.12, 0.15), noise2(hitPos.xz * 0.16));
+    float cosTheta = max(dot(-rd, waterN), 0.0);
+    float fresnel = 0.78 + 0.22 * sq(1.0 - cosTheta);
+    float3 col = mix(inkLake, reflection * 1.02, fresnel);
+    float3 ripCol = mix(float3(1.0, 0.72, 0.44), uSongTint, uPulse * 0.45);
+    col += ripCol * rippleGlow * (0.72 + uPulse * 0.35);
+
+    float breath = 0.88 + 0.20 * breath46(uTime) + uPulse * 0.22;
+    float3 duskDir = normalize(float3(-0.08, 0.16, -0.98));
+    float spec = pow(max(dot(waterN, normalize(duskDir - rd)), 0.0), 110.0);
+    float2 reflXZ = float2(reflDir.x, reflDir.z);
+    float sunAlign = smoothstep(0.91, 0.999, dot(reflXZ / max(length(reflXZ), 1e-4), normalize(float2(duskDir.x, duskDir.z))));
+    float pathBreak = 0.62 + 0.38 * noise2(hitPos.xz * float2(0.45, 0.95) + float2(0.0, uTime * 0.18));
+    float pathDist = smoothstep(3.5, 22.0, dist) * exp(-dist * 0.0044);
+    float glints = computeWaterGlints(hitPos.xz, waterN, rd, duskDir, dist);
+    col += float3(1.0, 0.76, 0.46) * (spec * 0.56 * exp(-dist * 0.005) + sunAlign * pathBreak * pathDist * 0.36) * breath;
+    col += float3(1.0, 0.92, 0.70) * glints * (1.45 + uPulse * 0.6);
+
+    float fog = 1.0 - exp(-dist * 0.0042);
+    return mix(col, applyDaylight(float3(0.86, 0.50, 0.39)), clamp(fog * 0.68, 0.0, 0.84));
+}
+
+// ---- WORLD 1: EMBER LAGOON ----
+float3 renderLagoonSky(float3 dir, bool isRefl) {
+    float3 zenith = float3(0.02, 0.05, 0.14);
+    float3 sky = samplePortraitSky(dir, 0.96, 0.56, 0.08, 0.985, zenith, 0.0009, isRefl);
+    if (!isRefl && dir.y > 0.10) {
+        float2 sp = dir.xz / (dir.y + 0.35) * 40.0;
+        float2 cell = floor(sp);
+        float2 f = fract(sp) - 0.5;
+        float tw = 0.5 + 0.5 * sin(uTime * 0.78 + hash12(cell) * 42.0);
+        float dm = smoothstep(0.95, 0.993, hash12(cell + float2(6.2, 4.9))) * smoothstep(0.20, 0.02, length(f));
+        sky += float3(0.90, 0.96, 0.98) * dm * tw * 0.60 * smoothstep(0.10, 0.40, dir.y);
+    }
+    if (dir.y > 0.10) {
+        float az = atan(dir.x, -dir.z + 1e-4);
+        float waveY = 0.32 + 0.07 * sin(az * 2.2 + uTime * 0.08) + 0.04 * cos(az * 3.4 - uTime * 0.05);
+        float band = exp(-sq((dir.y - waveY) * 7.5));
+        float wisps = smoothstep(0.30, 0.82, noise2(float2(az * 2.6 + uTime * 0.04, dir.y * 5.0 - uTime * 0.02)));
+        float breathe = 0.68 + 0.34 * breath46(uTime) + uPulse * 0.35;
+        float3 veilCol = mix(float3(0.14, 0.24, 0.48), mix(float3(0.20, 0.64, 0.68), uSongTint, uPulse * 0.35), smoothstep(0.18, 0.46, dir.y));
+        sky += veilCol * band * wisps * breathe * (0.14 + uWeather * 0.14) * smoothstep(0.10, 0.24, dir.y);
+    }
+    sky += (computeShootingStar(dir, 8.8, 0.16) + computeShootingStar(dir, 14.2, 0.64) * 0.85 + computeUserMeteor(dir))
+         * float3(0.92, 0.98, 1.0) * (isRefl ? 0.92 : 1.0);
+    return applyDaylight(sky);
+}
+
+float3 renderLagoon(float3 ro, float3 rd) {
+    if (rd.y >= 0.0) return renderLagoonSky(rd, false);
+    float tWater = -ro.y / min(rd.y, -0.0005);
+    float3 hitPos = ro + rd * tWater;
+    float dist = length(hitPos.xz - ro.xz);
+    float4 surf = computeWaterSurface(hitPos.xz, dist, 0.0046, 0.78);
+    float3 waterN = surf.xyz;
+    float rippleGlow = surf.w;
+    float3 reflDir = reflect(rd, waterN);
+    reflDir.y = abs(reflDir.y) + 0.001;
+    float3 reflection = renderLagoonSky(normalize(reflDir), true);
+
+    float3 coveDeep = mix(float3(0.01, 0.06, 0.13), float3(0.03, 0.18, 0.25), noise2(hitPos.xz * 0.15));
+    float cosTheta = max(dot(-rd, waterN), 0.0);
+    float fresnel = 0.75 + 0.25 * sq(1.0 - cosTheta);
+    float3 col = mix(coveDeep, reflection * 1.03, fresnel);
+
+    float nBioA = noise2(hitPos.xz * 0.22 + float2(uTime * 0.09, -uTime * 0.10));
+    float nBioB = noise2(hitPos.xz * 1.25 + float2(-uTime * 0.15, uTime * 0.14));
+    float bioBand = smoothstep(0.74, 0.97, nBioA);
+    float bioGlint = smoothstep(0.86, 0.99, nBioB);
+    float cw = 1.0 - clamp(abs(nBioA - nBioB) * 3.6, 0.0, 1.0);
+    float causticWeb = sq(sq(cw)) * (0.76 + 0.24 * breath46(uTime) + uPulse * 0.45);
+    float3 bioCol = mix(float3(0.20, 0.76, 0.76), uSongTint, uPulse * 0.35);
+    col += bioCol * (bioBand * 0.09 + bioGlint * 0.14 + causticWeb * 0.12) * exp(-dist * 0.022);
+    col += (bioCol * 0.78 + float3(0.98, 0.70, 0.46) * 0.22) * rippleGlow;
+
+    float3 moonDir = normalize(float3(0.06, 0.22, -0.97));
+    float glints = computeWaterGlints(hitPos.xz, waterN, rd, moonDir, dist);
+    col += float3(0.76, 0.97, 0.98) * glints * (1.40 + uPulse * 0.6);
+
+    float fog = 1.0 - exp(-dist * 0.0044);
+    return mix(col, float3(0.11, 0.32, 0.40), clamp(fog * 0.64, 0.0, 0.82));
+}
+
+// ---- WORLD 2: FUJI SAKURA ----
+float3 renderFujiSky(float3 dir, bool isRefl) {
+    float3 zenithDeep = float3(0.22, 0.27, 0.50);
+    float3 sky = samplePortraitSky(dir, 0.96, 0.56, 0.055, 0.99, zenithDeep, 0.0, isRefl);
+    float az = atan(dir.x, -dir.z + 1e-4);
+    float absAz = abs(az);
+
+    float mistBand = smoothstep(0.02, 0.055, dir.y) * smoothstep(0.145, 0.055, dir.y);
+    if (mistBand > 0.001) {
+        float mw = noise2(dir.xz * 3.2 + float2(uTime * 0.015, -uTime * 0.006));
+        sky = mix(sky, float3(0.88, 0.93, 0.99), smoothstep(0.36, 0.80, mw) * mistBand * 0.14);
+    }
+
+    float peakBreath = 0.85 + 0.15 * breath46(uTime) + uPulse * 0.22;
+    float fujiGlow = exp(-sq(az * 4.5)) * smoothstep(0.10, 0.28, dir.y) * smoothstep(0.46, 0.26, dir.y);
+    sky += float3(0.048, 0.032, 0.038) * fujiGlow * peakBreath * (isRefl ? 0.72 : 1.0);
+
+    // Iridescent Kasagumo Crown Cloud over Fuji peak
+    if (absAz < 0.26 && dir.y > 0.24 && dir.y < 0.44) {
+        float sway = sin(uTime * 0.16) * 0.012;
+        float cx = (az - sway) / 0.17;
+        float arch = 0.345 - cx * cx * 0.028;
+        float cy = (dir.y - arch) / 0.028;
+        float wisp = noise2(float2(cx * 2.8 - uTime * 0.04, cy * 1.9 + 1.4));
+        float lowerTier = smoothstep(1.02, 0.26, length(float2(cx, cy + (wisp - 0.5) * 0.24)));
+        float cloudAlpha = clamp(lowerTier * (0.72 + 0.28 * wisp), 0.0, 1.0);
+        float rimTop = smoothstep(-0.35, 0.75, cy);
+        float3 crownCol = mix(float3(0.68, 0.74, 0.90), float3(1.0, 0.88, 0.90), rimTop * 0.65 + 0.2);
+        sky = mix(sky, crownCol, cloudAlpha * (isRefl ? 0.44 : 0.56));
+    }
+
+    // Ethereal Winter Dawn Sun Pillar rising beside Fuji
+    float pillarDx = abs(az + 0.24);
+    if (pillarDx < 0.22 && dir.y > 0.005 && dir.y < 0.56) {
+        float taper = mix(0.028, 0.075, smoothstep(0.04, 0.52, dir.y));
+        float coreBeam = exp(-sq(pillarDx / taper));
+        float vertFade = smoothstep(0.005, 0.09, dir.y) * smoothstep(0.56, 0.05, dir.y);
+        float shimmer = 0.86 + 0.14 * sin(dir.y * 26.0 - uTime * 1.2);
+        float3 pillarCol = mix(float3(1.0, 0.86, 0.80), float3(0.84, 0.91, 1.0), smoothstep(0.08, 0.46, dir.y));
+        sky += pillarCol * coreBeam * vertFade * shimmer * peakBreath * (isRefl ? 0.40 : 0.30);
+    }
+
+    sky += (computeShootingStar(dir, 11.8, 0.42) + computeUserMeteor(dir)) * float3(0.96, 0.98, 1.0) * (isRefl ? 0.88 : 0.96);
+    return applyDaylight(sky);
+}
+
+float3 renderFuji(float3 ro, float3 rd) {
+    if (rd.y >= 0.0) return renderFujiSky(rd, false);
+    float tWater = -ro.y / min(rd.y, -0.0005);
+    float3 hitPos = ro + rd * tWater;
+    float dist = length(hitPos.xz - ro.xz);
+    float4 surf = computeWaterSurface(hitPos.xz, dist, 0.0046, 0.55);
+    float3 waterN = surf.xyz;
+    float rippleGlow = surf.w;
+    float3 reflDir = reflect(rd, waterN);
+    reflDir.y = abs(reflDir.y) + 0.001;
+    float3 reflection = renderFujiSky(normalize(reflDir), true);
+
+    float3 winterLake = mix(float3(0.06, 0.10, 0.24), float3(0.14, 0.18, 0.32), noise2(hitPos.xz * 0.16));
+    float cosTheta = max(dot(-rd, waterN), 0.0);
+    float fresnel = 0.64 + 0.36 * sq(1.0 - cosTheta);
+    float3 col = mix(winterLake, reflection * 0.94 * float3(0.92, 0.96, 1.05), fresnel);
+    float3 ripCol = mix(float3(0.92, 0.96, 1.0), uSongTint, uPulse * 0.45);
+    col += ripCol * rippleGlow * (0.68 + uPulse * 0.35);
+
+    float3 dawnDir = normalize(float3(-0.24, 0.16, -0.94));
+    float glints = computeWaterGlints(hitPos.xz, waterN, rd, dawnDir, dist);
+    col += float3(0.95, 0.98, 1.0) * glints * (1.55 + uPulse * 0.6);
+
+    float fog = 1.0 - exp(-dist * 0.0038);
+    return mix(col, applyDaylight(float3(0.32, 0.36, 0.52)), clamp(fog * 0.38, 0.0, 0.50));
+}
+
+half4 main(float2 fragCoord) {
+    float2 vUv = float2(fragCoord.x / max(uResolution.x, 1.0), 1.0 - fragCoord.y / max(uResolution.y, 1.0));
+    float aspect = uResolution.x / max(uResolution.y, 1.0);
+    float2 ndc = vUv * 2.0 - 1.0;
+    float2 screen = float2(ndc.x * aspect, ndc.y);
+
+    float3 rd = normalize(
+        uCameraForward +
+        screen.x * uFovTan * uCameraRight +
+        screen.y * uFovTan * uCameraUp
+    );
+
+    float3 col;
+    float3 bloomTint;
+    if (uWorld < 0.5) {
+        col = renderMomiji(uCameraPos, rd);
+        bloomTint = mix(float3(1.0, 0.74, 0.46), uSongTint, uPulse * 0.45);
+    } else if (uWorld < 1.5) {
+        col = renderLagoon(uCameraPos, rd);
+        bloomTint = mix(float3(0.30, 0.84, 0.88), uSongTint, uPulse * 0.45);
+    } else {
+        col = renderFuji(uCameraPos, rd);
+        bloomTint = mix(float3(0.98, 0.84, 0.90), uSongTint, uPulse * 0.45);
+    }
+
+    float horizonSheen = exp(-abs(ndc.y) * 5.2) * (0.026 + uPulse * 0.055);
+    col += bloomTint * horizonSheen;
+
+    float3 filmic = col / (1.0 + max(col - 0.76, 0.0) * 0.46);
+    float3 contrasted = mix(filmic, filmic * filmic * (3.0 - 2.0 * filmic), 0.10);
+    return half4(half3(clamp(contrasted, 0.0, 1.0)), 1.0);
+}

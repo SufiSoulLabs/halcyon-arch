@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Halcyon Arch</string>
+    <string name="wallpaper_desc">Museum Arch portal looking into Halcyon skies, mirror lakes, weather, daylight, and music.</string>
+    <string name="music_sync_label">Halcyon Arch Music Sync</string>
+    <string name="widget_name">Halcyon Arch Window</string>
+    <string name="widget_desc">Transparent 4×3 window that reserves grid space over the Arch and forwards sky/lake taps.</string>
+    <string name="cd_tap_sky">Tap sky to summon a shooting star</string>
+    <string name="cd_tap_lake">Tap lake to ripple water and release a wish lantern</string>
+</resources>

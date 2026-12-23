@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<wallpaper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/wallpaper_desc"
+    android:settingsActivity="com.sufisoullabs.halcyonarch.MainActivity"
+    android:showMetadataInPreview="true"
+    android:thumbnail="@drawable/sky_fuji" />
