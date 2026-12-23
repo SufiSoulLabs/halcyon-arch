@@ -15,6 +15,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.media.AudioManager
+import android.os.SystemClock
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -41,6 +43,7 @@ class HalcyonArchRenderer(private val context: Context) {
 
     private val shaderSrc: String = context.assets.open("halcyon.agsl").bufferedReader().use { it.readText() }
     private var runtimeShader: RuntimeShader? = runCatching { RuntimeShader(shaderSrc) }.getOrNull()
+    private val audioManager: AudioManager? = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private var activeWorldId = -1
     private var activeBitmap: Bitmap? = null
@@ -55,6 +58,8 @@ class HalcyonArchRenderer(private val context: Context) {
     private var weatherMix = 0f
     private var musicPhase = 0f
     private var beatPulse = 0f
+    private var musicActive = false
+    private var lastMusicCheckMs = 0L
     private var tiltX = 0f
     private var tiltY = 0f
     private var targetTiltX = 0f
@@ -223,7 +228,12 @@ class HalcyonArchRenderer(private val context: Context) {
         val hour = HalcyonLogic.currentHourOfDay()
         val worldId = HalcyonLogic.resolveWorld(config.worldMode, hour)
         val dayTint = HalcyonLogic.computeDayTint(hour)
-        val song = HalcyonStore.songState
+        val nowMs = SystemClock.uptimeMillis()
+        if (nowMs - lastMusicCheckMs >= 400L) {
+            lastMusicCheckMs = nowMs
+            musicActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+        }
+        val musicRgb = HalcyonLogic.musicGlowRgb(worldId)
 
         ensureWorldLoaded(worldId)
         ensureCachedWallpaper(worldId, width, height)
@@ -237,7 +247,7 @@ class HalcyonArchRenderer(private val context: Context) {
         val weatherActive = config.forceWeatherPreview || config.weatherKind != WeatherKind.CLEAR
         weatherMix += ((if (weatherActive) 1f else 0f) - weatherMix) * min(1f, dt * 3f)
 
-        if (song.isPlaying) {
+        if (musicActive) {
             musicPhase += dt * 1.45f * (PI.toFloat() * 2f)
             beatPulse = (0.5f + 0.5f * sin(musicPhase)).pow(4)
             if (beatPulse > 0.96f && dt > 0f && lastArchRect.width() > 1f) {
@@ -295,7 +305,7 @@ class HalcyonArchRenderer(private val context: Context) {
             sh.setFloatUniform("uWorld", worldId.toFloat())
             sh.setFloatUniform("uWeather", weatherMix)
             sh.setFloatUniform("uPulse", beatPulse)
-            sh.setFloatUniform("uSongTint", song.accentR, song.accentG, song.accentB)
+            sh.setFloatUniform("uSongTint", musicRgb[0], musicRgb[1], musicRgb[2])
             sh.setFloatUniform("uDayTint", dayTint)
             sh.setFloatUniform("uRipple0", ripples[0][0], ripples[0][1], ripples[0][2], ripples[0][3])
             sh.setFloatUniform("uRipple1", ripples[1][0], ripples[1][1], ripples[1][2], ripples[1][3])

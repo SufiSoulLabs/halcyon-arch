@@ -13,8 +13,20 @@ android {
         // AGSL RuntimeShader requires Android 13 (API 33); target runs natively on OxygenOS 16 / Android 16
         minSdk = 33
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("HALCYON_KEYSTORE_FILE")
+        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("HALCYON_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("HALCYON_KEY_ALIAS") ?: "halcyon"
+                keyPassword = System.getenv("HALCYON_KEY_PASS") ?: storePassword
+            }
+        }
     }
 
     buildTypes {
@@ -25,8 +37,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // shortcut: signed with debug keystore for sideloading, swap to release keystore before Play Store upload
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

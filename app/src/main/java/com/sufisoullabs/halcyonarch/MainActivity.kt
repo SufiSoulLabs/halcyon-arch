@@ -197,23 +197,20 @@ class MainActivity : Activity() {
         col.addView(fpsRow)
         fpsButtons = listOf(60 to fps60, 30 to fps30)
 
-        // OnePlus OxygenOS 16 Quick Setup Buttons
-        col.addView(sectionLabel("OnePlus OxygenOS 16 Helpers"))
-        val helperRow = rowLayout(8.dp())
-        helperRow.addView(pillButton("Enable Song Sync") {
-            runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-        })
-        helperRow.addView(pillButton("OxygenOS Battery") {
+        // OnePlus OxygenOS 16 Helper
+        col.addView(sectionLabel("OnePlus OxygenOS 16 Helper"))
+        col.addView(actionButton("OxygenOS Battery Settings (Set Unrestricted)", primary = false) {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
             runCatching { startActivity(intent) }
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = 8.dp()
         })
-        col.addView(helperRow)
 
         col.addView(TextView(this).apply {
-            text = "Tip for OxygenOS 16 sideloaded APKs: if 'Enable Song Sync' is greyed out, tap OxygenOS Battery → top-right ⋮ menu → Allow restricted settings once, then enable Halcyon Arch Music Sync."
+            text = "Music sync works automatically with zero permissions whenever audio plays. Set Battery to Unrestricted so OxygenOS keeps the live arch active."
             textSize = 12f
             setTextColor(Color.parseColor("#7D859E"))
-            setPadding(0, 6.dp(), 0, 0)
+            setPadding(0, 2.dp(), 0, 0)
         })
 
         setContentView(root)
@@ -239,8 +236,8 @@ class MainActivity : Activity() {
     private fun refreshUi() {
         val cfg = HalcyonStore.load(this)
         val activeWorld = HalcyonLogic.resolveWorld(cfg.worldMode, HalcyonLogic.currentHourOfDay())
-        val song = HalcyonStore.songState
-        val musicText = if (song.isPlaying) "♫ ${song.title.ifBlank { "Playing" }}" else "No song playing"
+        val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val musicText = if (audioMgr?.isMusicActive == true) "♫ Music active" else "♫ Auto music sync ready"
         statusText.text = "${HalcyonStore.worldName(activeWorld)} · ${cfg.city} (${cfg.weatherLabel}) · $musicText"
 
         for ((id, btn) in worldButtons) stylePill(btn, cfg.worldMode == id)

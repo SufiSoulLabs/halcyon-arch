@@ -43,17 +43,6 @@
                 android:resource="@xml/wallpaper_halcyon" />
         </service>
 
-        <!-- Zero-Mic Passive Music Sync (Spotify, YT Music, Apple Music, etc.) -->
-        <service
-            android:name=".MediaSyncListener"
-            android:exported="true"
-            android:label="@string/music_sync_label"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
         <!-- Doze-friendly Periodic Open-Meteo Weather Job -->
         <service
             android:name=".WeatherJobService"

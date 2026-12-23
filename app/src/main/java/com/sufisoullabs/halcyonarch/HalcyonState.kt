@@ -2,13 +2,10 @@ package com.sufisoullabs.halcyonarch
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.graphics.Bitmap
 import android.graphics.Color
 import java.util.Calendar
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
 
 enum class WeatherKind { CLEAR, RAIN, SNOW }
 
@@ -31,17 +28,9 @@ data class HalcyonConfig(
     val forceWeatherPreview: Boolean = false,
 )
 
-data class SongState(
-    val isPlaying: Boolean = false,
-    val title: String = "",
-    val accentR: Float = 1.0f,
-    val accentG: Float = 0.80f,
-    val accentB: Float = 0.55f,
-)
-
 /**
  * Pure deterministic domain logic (day/night world selection, solar curve, WMO weather codes,
- * and album-art tint extraction) separated from Android services for fast unit testing.
+ * and harmonic music glow tint) separated from Android services for fast unit testing.
  */
 object HalcyonLogic {
     const val WORLD_MOMIJI = 0
@@ -81,31 +70,11 @@ object HalcyonLogic {
         else -> WeatherKind.CLEAR to "Clear"
     }
 
-    /** Extracts a softly boosted RGB accent from an album-art pixel array (no AndroidX Palette needed). */
-    fun extractAccentFromArgb(pixels: IntArray): FloatArray {
-        if (pixels.isEmpty()) return floatArrayOf(1.0f, 0.80f, 0.55f)
-        var sumR = 0.0
-        var sumG = 0.0
-        var sumB = 0.0
-        var weightSum = 0.0
-        for (px in pixels) {
-            val r = ((px ushr 16) and 0xFF) / 255.0
-            val g = ((px ushr 8) and 0xFF) / 255.0
-            val b = (px and 0xFF) / 255.0
-            val mx = max(r, max(g, b))
-            val mn = min(r, min(g, b))
-            val sat = if (mx > 0.01) (mx - mn) / mx else 0.0
-            // Favor vivid, mid-bright colors so dark borders don't muddy the horizon glow
-            val w = 0.15 + sat * sat * 2.5 * (0.3 + mx * 0.7)
-            sumR += r * w
-            sumG += g * w
-            sumB += b * w
-            weightSum += w
-        }
-        val r = (sumR / weightSum).toFloat().coerceIn(0.25f, 1.0f)
-        val g = (sumG / weightSum).toFloat().coerceIn(0.25f, 1.0f)
-        val b = (sumB / weightSum).toFloat().coerceIn(0.25f, 1.0f)
-        return floatArrayOf(r, g, b)
+    /** Harmonic accent RGB used when Android AudioManager reports active music playback. */
+    fun musicGlowRgb(worldId: Int): FloatArray = when (worldId) {
+        WORLD_MOMIJI -> floatArrayOf(1.00f, 0.80f, 0.45f) // Warm Gold
+        WORLD_EMBER -> floatArrayOf(0.28f, 0.90f, 0.96f)  // Luminous Cyan
+        else -> floatArrayOf(1.00f, 0.62f, 0.78f)         // Soft Sakura Rose
     }
 
     fun currentHourOfDay(): Float {
@@ -118,10 +87,6 @@ object HalcyonStore {
     private const val PREFS = "halcyon_arch_prefs"
     const val ACTION_SKY_TAP = "com.sufisoullabs.halcyonarch.ACTION_SKY_TAP"
     const val ACTION_LAKE_TAP = "com.sufisoullabs.halcyonarch.ACTION_LAKE_TAP"
-
-    @Volatile
-    var songState: SongState = SongState()
-        private set
 
     private val configListeners = CopyOnWriteArrayList<() -> Unit>()
     private val tapListeners = CopyOnWriteArrayList<(isSky: Boolean, normX: Float, normY: Float) -> Unit>()
@@ -163,24 +128,6 @@ object HalcyonStore {
             .apply()
         notifyConfigChanged()
         return next
-    }
-
-    fun updateSong(next: SongState) {
-        songState = next
-        notifyConfigChanged()
-    }
-
-    fun updateSongFromBitmap(isPlaying: Boolean, title: String, art: Bitmap?) {
-        val rgb = if (art != null && !art.isRecycled) {
-            val tiny = Bitmap.createScaledBitmap(art, 16, 16, true)
-            val pixels = IntArray(256)
-            tiny.getPixels(pixels, 0, 16, 0, 0, 16, 16)
-            if (tiny !== art) tiny.recycle()
-            HalcyonLogic.extractAccentFromArgb(pixels)
-        } else {
-            floatArrayOf(1.0f, 0.80f, 0.55f)
-        }
-        updateSong(SongState(isPlaying, title, rgb[0], rgb[1], rgb[2]))
     }
 
     fun dispatchPortalTap(isSky: Boolean, normX: Float = 0.5f, normY: Float = if (isSky) 0.26f else 0.64f) {

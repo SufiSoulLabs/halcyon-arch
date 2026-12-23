@@ -42,11 +42,13 @@ class HalcyonLogicTest {
     }
 
     @Test
-    fun albumArtAccentFavorsVividColorOverDarkBorder() {
-        // 12 black pixels + 4 vivid cyan pixels -> accent should lean cyan, not muddy black
-        val pixels = IntArray(16) { idx -> if (idx < 12) 0xFF050505.toInt() else 0xFF20E0F0.toInt() }
-        val rgb = HalcyonLogic.extractAccentFromArgb(pixels)
-        assertTrue("Blue channel should dominate red: r=${rgb[0]} b=${rgb[2]}", rgb[2] > rgb[0] + 0.25f)
-        assertTrue("Channels stay within valid range", rgb.all { it in 0.25f..1.0f })
+    fun musicGlowMatchesEachWorldPalette() {
+        val momiji = HalcyonLogic.musicGlowRgb(HalcyonLogic.WORLD_MOMIJI)
+        val ember = HalcyonLogic.musicGlowRgb(HalcyonLogic.WORLD_EMBER)
+        val fuji = HalcyonLogic.musicGlowRgb(HalcyonLogic.WORLD_FUJI)
+        assertTrue("Momiji glow should be warm gold", momiji[0] > momiji[2])
+        assertTrue("Ember glow should be cyan", ember[2] > ember[0])
+        assertTrue("Fuji glow should be rose-pink", fuji[0] > fuji[1])
+        assertTrue("All channels normalized", (momiji + ember + fuji).all { it in 0f..1f })
     }
 }
