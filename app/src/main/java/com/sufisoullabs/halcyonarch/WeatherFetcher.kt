@@ -43,6 +43,7 @@ object WeatherFetcher {
                         weatherLabel = "$label · ${tempC.toInt()}°C",
                     )
                 }
+                ArchPortalWidgetProvider.requestRefresh(appCtx)
                 "$name: $label · ${tempC.toInt()}°C"
             }
             onDone(res)
@@ -56,6 +57,7 @@ object WeatherFetcher {
             HalcyonStore.update(ctx) {
                 it.copy(weatherKind = kind, weatherLabel = "$label · ${tempC.toInt()}°C")
             }
+            ArchPortalWidgetProvider.requestRefresh(ctx)
             true
         }.getOrDefault(false)
     }

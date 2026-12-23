@@ -1,12 +1,13 @@
 # Halcyon Arch
 
-Lean native Android 13–16 (OxygenOS 16) living **Museum Arch** home-screen portal powered by Halcyon's 3 painted worlds (**Momiji Mist**, **Ember Lagoon**, **Fuji Sakura**) and an Android AGSL `RuntimeShader`.
+Lean native Android 13–16 (OxygenOS 16) living **Museum Arch** standalone home-screen widget (plus optional Live Wallpaper mode) powered by Halcyon's 3 painted worlds (**Momiji Mist**, **Ember Lagoon**, **Fuji Sakura**).
 
-- **Zero third-party runtime dependencies** (pure Android SDK + Kotlin + AGSL; no WebView, no Three.js, no Compose in the wallpaper service).
-- **0.0% standby CPU/GPU**: `Choreographer` and gravity sensor immediately stop in `onVisibilityChanged(false)`; auto-freezes on Battery Saver.
-- **Reacts automatically** to real solar time (auto-cycles Fuji → Momiji → Ember, or pin any world), Open-Meteo weather (free, zero API key, 60-min Doze-friendly `JobScheduler`), and active music playback via zero-permission `AudioManager.isMusicActive()`.
-- **Zero sensitive permissions** — no `NotificationListenerService`, no microphone, no GPS, no Accessibility service.
-- **2-zone transparent Museum Arch `AppWidget`** reserves grid space so icons never cover the arch and forwards sky taps (shooting star) & lake taps (ripples + rising wish lantern).
+- **True Standalone Living Widget (keeps your own wallpaper untouched):**
+  - **Layer 1 (`ViewFlipper` + read-only `FrameProvider`):** Bakes a seamless 24-frame (12fps) sculpted Museum Arch WebP loop on disk (shimmering mirror-lake waves, rising wish lanterns, solar daylight grading, and live weather) — OxygenOS Launcher plays it natively at **0.0% app CPU** and pauses automatically when offscreen.
+  - **Layer 2 (`ProgressBar` `<animated-vector>`):** Native 60fps RenderThread floating stardust & shooting-star shimmer overlay.
+  - **2-zone taps:** Tap upper sky to cycle worlds & summon a shooting star; tap lower lake for expanding ripples.
+- **Optional Live Wallpaper Mode:** Hardware-accelerated AGSL `RuntimeShader` adding 60Hz phone-tilt parallax and zero-permission `AudioManager` music beats.
+- **Zero third-party runtime dependencies & zero sensitive permissions:** No `NotificationListenerService`, no microphone, no GPS, no Accessibility service (Play Protect clean).
 
 ## Build & Install (OnePlus / OxygenOS 16)
 
@@ -15,6 +16,6 @@ gradle testDebugUnitTest assembleRelease
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-1. Open **Halcyon Arch** → tap **Set as Live Wallpaper**.
-2. Tap **Pin Transparent Arch Widget (4×3)** to reserve grid space over the Arch (or adjust Arch Vertical Position / Width sliders to match your launcher grid).
-3. *(Optional)* Tap **OxygenOS Battery Settings** → set Battery to **Unrestricted** so OxygenOS never evicts the live wallpaper after heavy games.
+1. Open **Halcyon Arch** → tap **Pin Living Arch Widget (4×3)** (or add **Halcyon Living Arch** from your home-screen widget picker).
+2. Tap upper sky on the widget to cycle worlds, or tap lower lake for a ripple burst.
+3. *(Optional)* Use **Set as Live Wallpaper** inside the app if you also want 60Hz phone-tilt gyro & live music beats.

@@ -81,8 +81,21 @@ class MainActivity : Activity() {
         }
         col.addView(previewView)
 
-        // Primary CTA: Set as Live Wallpaper on OnePlus OxygenOS 16
-        col.addView(actionButton("Set as Live Wallpaper", primary = true) {
+        // Primary CTA: Pin True Standalone Living Arch Widget (floats over your own wallpaper!)
+        col.addView(actionButton("Pin Living Arch Widget (4×3)", primary = true) {
+            val mgr = AppWidgetManager.getInstance(this)
+            val provider = ComponentName(this, ArchPortalWidgetProvider::class.java)
+            if (mgr.isRequestPinAppWidgetSupported) {
+                mgr.requestPinAppWidget(provider, null, null)
+            } else {
+                Toast.makeText(this, "Add 'Halcyon Living Arch' from your launcher widget picker", Toast.LENGTH_LONG).show()
+            }
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = 10.dp()
+        })
+
+        // Secondary CTA: Optional 60fps Live Wallpaper Mode (adds phone-tilt gyro & live music beats)
+        col.addView(actionButton("Optional: Set as Live Wallpaper (Tilt + Music)", primary = false) {
             val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
                 putExtra(
                     WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
@@ -91,19 +104,6 @@ class MainActivity : Activity() {
             }
             runCatching { startActivity(intent) }.onFailure {
                 startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
-            }
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).bottomMargin = 10.dp()
-        })
-
-        // Secondary CTA: Pin Transparent 2-Zone Arch Widget (reserves home grid space + forwards taps)
-        col.addView(actionButton("Pin Transparent Arch Widget (4×3)", primary = false) {
-            val mgr = AppWidgetManager.getInstance(this)
-            val provider = ComponentName(this, ArchPortalWidgetProvider::class.java)
-            if (mgr.isRequestPinAppWidgetSupported) {
-                mgr.requestPinAppWidget(provider, null, null)
-            } else {
-                Toast.makeText(this, "Add 'Halcyon Arch Window' from your launcher widget picker", Toast.LENGTH_LONG).show()
             }
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).bottomMargin = 18.dp()
@@ -207,7 +207,7 @@ class MainActivity : Activity() {
         })
 
         col.addView(TextView(this).apply {
-            text = "Music sync works automatically with zero permissions whenever audio plays. Set Battery to Unrestricted so OxygenOS keeps the live arch active."
+            text = "Standalone Living Widget floats over your wallpaper at 0% app CPU. Tap upper sky to cycle worlds & summon a meteor, or tap lower lake for ripples."
             textSize = 12f
             setTextColor(Color.parseColor("#7D859E"))
             setPadding(0, 2.dp(), 0, 0)
@@ -230,6 +230,7 @@ class MainActivity : Activity() {
 
     private fun updateCfg(block: (HalcyonConfig) -> HalcyonConfig) {
         HalcyonStore.update(this, block)
+        ArchPortalWidgetProvider.requestRefresh(this)
         refreshUi()
     }
 

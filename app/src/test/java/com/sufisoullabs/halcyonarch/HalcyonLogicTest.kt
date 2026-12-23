@@ -51,4 +51,19 @@ class HalcyonLogicTest {
         assertTrue("Fuji glow should be rose-pink", fuji[0] > fuji[1])
         assertTrue("All channels normalized", (momiji + ember + fuji).all { it in 0f..1f })
     }
+
+    @Test
+    fun widgetFrameSignatureDeduplicatesAndDetectsChanges() {
+        val s1 = ArchWidgetRenderer.buildSignature(0, ArchFinish.OBSIDIAN, WeatherKind.CLEAR, false, 0.5f, WidgetBurst.NONE)
+        val s2 = ArchWidgetRenderer.buildSignature(0, ArchFinish.OBSIDIAN, WeatherKind.CLEAR, false, 0.52f, WidgetBurst.NONE)
+        val s3 = ArchWidgetRenderer.buildSignature(1, ArchFinish.OBSIDIAN, WeatherKind.CLEAR, false, 0.5f, WidgetBurst.NONE)
+        val s4 = ArchWidgetRenderer.buildSignature(0, ArchFinish.TRAVERTINE, WeatherKind.CLEAR, false, 0.5f, WidgetBurst.NONE)
+        val s5 = ArchWidgetRenderer.buildSignature(0, ArchFinish.OBSIDIAN, WeatherKind.RAIN, false, 0.5f, WidgetBurst.NONE)
+        val s6 = ArchWidgetRenderer.buildSignature(0, ArchFinish.OBSIDIAN, WeatherKind.CLEAR, false, 0.5f, WidgetBurst.METEOR)
+        assertEquals("Tiny solar drift should reuse cached loop (prevents ColorOS 16 redraw loop)", s1, s2)
+        assertTrue("World change must invalidate signature", s1 != s3)
+        assertTrue("Finish change must invalidate signature", s1 != s4)
+        assertTrue("Weather change must invalidate signature", s1 != s5)
+        assertTrue("Burst change must invalidate signature", s1 != s6)
+    }
 }
