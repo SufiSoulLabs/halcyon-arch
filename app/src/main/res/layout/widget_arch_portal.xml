@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    True Standalone Living Museum Arch Widget (0% app CPU, keeps your own wallpaper untouched):
-      Layer 1: ViewFlipper autoStart=true flipping 24 seamless WebP loop frames via FrameProvider (12fps).
-      Layer 2: ProgressBar indeterminateDrawable=anim_arch_sparkle (native 60fps RenderThread stardust & meteor).
-      Layer 3: Invisible 2-zone tap overlay (tap upper sky -> cycle world + meteor; tap lower lake -> ripple burst).
+    True Standalone Living Museum Arch Widget (calm, meditative, 0% app CPU):
+      - Instant sculpted Arch preview while frames bake (~0.3s).
+      - Launcher-driven ViewFlipper playing a slow, serene 28-frame (3.6s) seamless WebP loop.
+      - 2-zone tap overlay: tap sky -> cycle world + shooting star; tap lake -> gentle ripple.
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/portal_root"
@@ -11,7 +11,6 @@
     android:layout_height="match_parent"
     android:background="@android:color/transparent">
 
-    <!-- Instant visible fallback while the 24-frame loop bakes on first drop (~0.3s) -->
     <ImageView
         android:id="@+id/arch_fallback"
         android:layout_width="match_parent"
@@ -20,26 +19,14 @@
         android:scaleType="fitCenter"
         android:src="@drawable/widget_arch_preview" />
 
-    <!-- Layer 1: Launcher-driven 12fps seamless Halcyon water/sky/lantern/weather loop -->
     <ViewFlipper
         android:id="@+id/arch_flipper"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:autoStart="true"
-        android:flipInterval="83"
+        android:flipInterval="130"
         android:visibility="gone" />
 
-    <!-- Layer 2: Native 60fps RenderThread rising motes & shooting-star shimmer -->
-    <ProgressBar
-        android:id="@+id/arch_sparkle_layer"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:importantForAccessibility="no"
-        android:indeterminate="true"
-        android:indeterminateDrawable="@drawable/anim_arch_sparkle"
-        android:indeterminateOnly="true" />
-
-    <!-- Layer 3: 2-Zone Tap Overlay -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
