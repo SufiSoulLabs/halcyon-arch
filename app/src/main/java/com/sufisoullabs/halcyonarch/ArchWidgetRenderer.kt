@@ -19,7 +19,9 @@ import android.graphics.Shader
 import java.io.FileOutputStream
 import kotlin.math.PI
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 enum class WidgetBurst { NONE, METEOR, RIPPLE }
 
@@ -33,19 +35,33 @@ data class BakedLoop(
  * Generates a calm, meditative 28-frame (3.64s) sculpted Museum Arch WebP loop on disk for
  * the standalone home-screen widget's ViewFlipper.
  *
- * Restraint first: lets the hand-painted Halcyon sky and still mirror lake breathe slowly
- * with subtle water shimmer and 2 distant glowing lanterns — zero frantic particles.
+ * Adapts to the exact width & height of the launcher widget slot so the arch fills the full
+ * breadth edge-to-edge while keeping total launcher RAM bounded (~19 MB max).
  */
 object ArchWidgetRenderer {
     const val FRAME_COUNT = 28
     const val FRAME_INTERVAL_MS = 130
-    private const val W = 360
-    private const val H = 456
+    private const val MAX_FRAME_PIXELS = 178_000f
 
     private val renderLock = Any()
 
     @Volatile
     private var lastBaked: BakedLoop? = null
+
+    /**
+     * Computes a crisp pixel canvas matching the launcher slot aspect ratio, snapped to 16px
+     * steps so ColorOS / OxygenOS 16 sub-dp size jitter never triggers redundant redraws.
+     */
+    fun computeCanvasSize(wDp: Int, hDp: Int): Pair<Int, Int> {
+        val safeW = wDp.coerceAtLeast(120).toFloat()
+        val safeH = hDp.coerceAtLeast(120).toFloat()
+        val aspect = (safeW / safeH).coerceIn(0.68f, 1.65f)
+        val rawH = sqrt(MAX_FRAME_PIXELS / aspect).roundToInt().coerceIn(288, 480)
+        val rawW = (rawH * aspect).roundToInt().coerceIn(304, 528)
+        val snappedW = ((rawW + 8) / 16) * 16
+        val snappedH = ((rawH + 8) / 16) * 16
+        return snappedW to snappedH
+    }
 
     fun buildSignature(
         worldId: Int,
@@ -54,16 +70,26 @@ object ArchWidgetRenderer {
         weatherPreview: Boolean,
         dayTint: Float,
         burst: WidgetBurst,
+        w: Int = 464,
+        h: Int = 384,
     ): String {
         val tintBucket = (dayTint * 4f).toInt()
-        return "$worldId:${finish.name}:${weatherKind.name}:$weatherPreview:$tintBucket:${burst.name}"
+        return "$worldId:${finish.name}:${weatherKind.name}:$weatherPreview:$tintBucket:${burst.name}:${w}x$h"
     }
 
-    fun bakeIfNeeded(context: Context, config: HalcyonConfig, burst: WidgetBurst = WidgetBurst.NONE, force: Boolean = false): BakedLoop {
+    fun bakeIfNeeded(
+        context: Context,
+        config: HalcyonConfig,
+        wDp: Int = 340,
+        hDp: Int = 280,
+        burst: WidgetBurst = WidgetBurst.NONE,
+        force: Boolean = false,
+    ): BakedLoop {
         val hour = HalcyonLogic.currentHourOfDay()
         val worldId = HalcyonLogic.resolveWorld(config.worldMode, hour)
         val dayTint = HalcyonLogic.computeDayTint(hour)
-        val sig = buildSignature(worldId, config.finish, config.weatherKind, config.forceWeatherPreview, dayTint, burst)
+        val (cw, ch) = computeCanvasSize(wDp, hDp)
+        val sig = buildSignature(worldId, config.finish, config.weatherKind, config.forceWeatherPreview, dayTint, burst, cw, ch)
 
         synchronized(renderLock) {
             val cached = lastBaked
@@ -77,7 +103,7 @@ object ArchWidgetRenderer {
             val dir = FrameProvider.versionDir(context, version)
             dir.mkdirs()
 
-            renderLoopToDisk(context, dir, worldId, config.finish, config.weatherKind, config.forceWeatherPreview, dayTint, burst)
+            renderLoopToDisk(context, dir, cw, ch, worldId, config.finish, config.weatherKind, config.forceWeatherPreview, dayTint, burst)
             pruneOldVersions(context, keepLatest = 2)
 
             val result = BakedLoop(version, sig, FRAME_COUNT)
@@ -89,6 +115,8 @@ object ArchWidgetRenderer {
     private fun renderLoopToDisk(
         context: Context,
         dir: java.io.File,
+        cw: Int,
+        ch: Int,
         worldId: Int,
         finish: ArchFinish,
         weatherKind: WeatherKind,
@@ -104,18 +132,19 @@ object ArchWidgetRenderer {
         val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         val rawPlate = BitmapFactory.decodeResource(context.resources, resId, opts) ?: return
 
-        val pad = 14f
-        val outerRect = RectF(pad, pad, W - pad, H - pad)
+        val pad = 6f
+        val outerRect = RectF(pad, pad, cw - pad, ch - pad)
         val archW = outerRect.width()
-        val bezel = 12f
+        val archH = outerRect.height()
+        val bezel = 10f
         val innerRect = RectF(outerRect.left + bezel, outerRect.top + bezel, outerRect.right - bezel, outerRect.bottom - bezel)
         val iw = innerRect.width().toInt()
         val ih = innerRect.height().toInt()
         val skyH = (ih * 0.53f).toInt()
         val lakeH = ih - skyH
 
-        val outerPath = buildArchPath(outerRect, archW * 0.10f)
-        val innerPath = buildArchPath(innerRect, archW * 0.068f)
+        val outerPath = buildArchPath(outerRect, archW * 0.075f)
+        val innerPath = buildArchPath(innerRect, archW * 0.056f)
 
         val skyBmp = Bitmap.createBitmap(iw, skyH, Bitmap.Config.ARGB_8888)
         run {
@@ -123,7 +152,11 @@ object ArchWidgetRenderer {
             val tintPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
                 colorFilter = ColorMatrixColorFilter(solarColorMatrix(dayTint))
             }
-            val src = Rect((rawPlate.width * 0.16f).toInt(), 0, (rawPlate.width * 0.84f).toInt(), rawPlate.height)
+            // Match crop aspect to the broad arch sky so the 1376x768 panorama never stretches
+            val targetSkyAspect = iw.toFloat() / skyH.toFloat().coerceAtLeast(1f)
+            val cropW = min(rawPlate.width, (rawPlate.height * targetSkyAspect).roundToInt()).coerceAtLeast(1)
+            val xStart = (rawPlate.width - cropW) / 2
+            val src = Rect(xStart, 0, xStart + cropW, rawPlate.height)
             c.drawBitmap(rawPlate, src, Rect(0, 0, iw, skyH), tintPaint)
         }
         rawPlate.recycle()
@@ -138,15 +171,15 @@ object ArchWidgetRenderer {
             c.drawBitmap(skyBmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
         }
 
-        val frameBase = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val frameBase = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
         run {
             val c = Canvas(frameBase)
             val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(136, 4, 6, 14)
-                maskFilter = BlurMaskFilter(11f, BlurMaskFilter.Blur.NORMAL)
+                color = Color.argb(128, 4, 6, 14)
+                maskFilter = BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL)
             }
             c.save()
-            c.translate(0f, 5f)
+            c.translate(0f, 3f)
             c.drawPath(outerPath, shadowPaint)
             c.restore()
 
@@ -177,7 +210,7 @@ object ArchWidgetRenderer {
             c.drawPath(outerPath, edgePaint)
         }
 
-        val frameBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val frameBmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(frameBmp)
         val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
         val fxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -409,8 +442,9 @@ object ArchWidgetRenderer {
     }
 
     private fun buildArchPath(r: RectF, bottomRadius: Float): Path = Path().apply {
-        val topR = r.width() * 0.5f
-        val radii = floatArrayOf(topR, topR, topR, topR, bottomRadius, bottomRadius, bottomRadius, bottomRadius)
+        val topRx = min(r.width() * 0.50f, r.height() * 0.58f)
+        val topRy = min(r.height() * 0.52f, topRx * 0.96f)
+        val radii = floatArrayOf(topRx, topRy, topRx, topRy, bottomRadius, bottomRadius, bottomRadius, bottomRadius)
         addRoundRect(r, radii, Path.Direction.CW)
     }
 

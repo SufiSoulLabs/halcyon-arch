@@ -121,8 +121,14 @@ class ArchPortalWidgetProvider : AppWidgetProvider() {
         }
 
         private fun pushToWidgets(context: Context, appWidgetIds: IntArray, burst: WidgetBurst, force: Boolean) {
+            val mgr = AppWidgetManager.getInstance(context)
             val cfg = HalcyonStore.load(context)
-            val loop = ArchWidgetRenderer.bakeIfNeeded(context, cfg, burst = burst, force = false)
+            val primaryId = appWidgetIds.firstOrNull() ?: return
+            val opts = mgr.getAppWidgetOptions(primaryId)
+            val wDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0).takeIf { it > 40 } ?: 340
+            val hDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0).takeIf { it > 40 } ?: 280
+
+            val loop = ArchWidgetRenderer.bakeIfNeeded(context, cfg, wDp = wDp, hDp = hDp, burst = burst, force = false)
             if (!force && lastPushedSignature == loop.signature) return
 
             val views = RemoteViews(context.packageName, R.layout.widget_arch_portal)
@@ -138,7 +144,6 @@ class ArchPortalWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.zone_sky, tapPendingIntent(context, HalcyonStore.ACTION_SKY_TAP, 101))
             views.setOnClickPendingIntent(R.id.zone_lake, tapPendingIntent(context, HalcyonStore.ACTION_LAKE_TAP, 102))
 
-            val mgr = AppWidgetManager.getInstance(context)
             for (id in appWidgetIds) {
                 mgr.updateAppWidget(id, views)
             }

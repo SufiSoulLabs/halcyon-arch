@@ -16,7 +16,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="@string/widget_name"
-        android:scaleType="fitCenter"
+        android:scaleType="fitXY"
         android:src="@drawable/widget_arch_preview" />
 
     <ViewFlipper

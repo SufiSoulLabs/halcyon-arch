@@ -66,4 +66,15 @@ class HalcyonLogicTest {
         assertTrue("Weather change must invalidate signature", s1 != s5)
         assertTrue("Burst change must invalidate signature", s1 != s6)
     }
+
+    @Test
+    fun widgetCanvasSizeAdaptsAndSnapsToPreventRedrawLoops() {
+        val broad4x3 = ArchWidgetRenderer.computeCanvasSize(340, 280)
+        val jitter4x3 = ArchWidgetRenderer.computeCanvasSize(342, 279)
+        val tall4x4 = ArchWidgetRenderer.computeCanvasSize(340, 410)
+        assertTrue("4x3 should be broader than tall: $broad4x3", broad4x3.first > broad4x3.second)
+        assertTrue("4x4 should be taller than wide: $tall4x4", tall4x4.second > tall4x4.first)
+        assertEquals("Sub-dp ColorOS jitter must snap to same canvas size", broad4x3, jitter4x3)
+        assertTrue("Pixel area stays bounded for launcher RAM", broad4x3.first * broad4x3.second <= 210_000)
+    }
 }
