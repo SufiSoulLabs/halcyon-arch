@@ -6,14 +6,14 @@
         <item name="android:navigationBarColor">#0F111A</item>
     </style>
 
-    <style name="Theme.HalcyonPopup" parent="android:Theme.DeviceDefault.NoActionBar">
+    <style name="Theme.HalcyonPopup" parent="android:Theme.Translucent.NoTitleBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
         <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowDisablePreview">true</item>
         <item name="android:windowAnimationStyle">@null</item>
-        <item name="android:windowBlurBehindEnabled">true</item>
-        <item name="android:backgroundDimEnabled">true</item>
-        <item name="android:backgroundDimAmount">0.34</item>
+        <item name="android:backgroundDimEnabled">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

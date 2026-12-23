@@ -316,6 +316,7 @@ class HalcyonArchRenderer(private val context: Context) {
         xPageOffsetPx: Float = 0f,
         drawBackground: Boolean = true,
         zoomScale: Float = 1f,
+        overrideArchRect: RectF? = null,
     ) {
         if (width <= 0 || height <= 0) return
         val dt = dtSec.coerceIn(0f, 0.05f)
@@ -366,14 +367,24 @@ class HalcyonArchRenderer(private val context: Context) {
             }
         }
 
-        // 2. Compute Museum Arch geometry (proportional ~1:1.27 cathedral gallery arch)
-        val zScale = zoomScale.coerceIn(0.86f, 1.08f)
-        val archW = width * config.archWidthFrac * zScale
-        val archH = min(archW * 1.27f, height * (if (drawBackground) 0.56f else 0.72f) * zScale)
-        val cx = width * 0.5f + xPageOffsetPx
-        val cy = height * config.archCenterY
-        archOuterRect.set(cx - archW * 0.5f, cy - archH * 0.5f, cx + archW * 0.5f, cy + archH * 0.5f)
-        val bezel = max(14f, archW * 0.034f)
+        // 2. Compute Museum Arch geometry (pixel-exact widget rect when in-place, or proportional gallery arch)
+        val archW: Float
+        val cx: Float
+        val cy: Float
+        if (overrideArchRect != null && overrideArchRect.width() > 40f && overrideArchRect.height() > 40f) {
+            archOuterRect.set(overrideArchRect)
+            archW = archOuterRect.width()
+            cx = archOuterRect.centerX()
+            cy = archOuterRect.centerY()
+        } else {
+            val zScale = zoomScale.coerceIn(0.86f, 1.08f)
+            archW = width * config.archWidthFrac * zScale
+            val archH = min(archW * 1.27f, height * (if (drawBackground) 0.56f else 0.72f) * zScale)
+            cx = width * 0.5f + xPageOffsetPx
+            cy = height * config.archCenterY
+            archOuterRect.set(cx - archW * 0.5f, cy - archH * 0.5f, cx + archW * 0.5f, cy + archH * 0.5f)
+        }
+        val bezel = max(12f, archW * 0.026f)
         archInnerRect.set(
             archOuterRect.left + bezel,
             archOuterRect.top + bezel,
@@ -382,8 +393,8 @@ class HalcyonArchRenderer(private val context: Context) {
         )
         lastArchRect.set(archInnerRect)
 
-        buildArchPath(archOuterPath, archOuterRect, bottomRadius = archW * 0.10f)
-        buildArchPath(archInnerPath, archInnerRect, bottomRadius = archW * 0.068f)
+        buildArchPath(archOuterPath, archOuterRect, bottomRadius = archW * 0.075f)
+        buildArchPath(archInnerPath, archInnerRect, bottomRadius = archW * 0.056f)
 
         // 3. Sculpted Museum Arch Outer Shadow & Liquid-Glass Tilt-Reactive Bezel
         drawArchBezel(canvas, config.finish, cx, cy)
@@ -467,8 +478,9 @@ class HalcyonArchRenderer(private val context: Context) {
 
     private fun buildArchPath(out: Path, r: RectF, bottomRadius: Float) {
         out.reset()
-        val topR = r.width() * 0.5f
-        val radii = floatArrayOf(topR, topR, topR, topR, bottomRadius, bottomRadius, bottomRadius, bottomRadius)
+        val topRx = min(r.width() * 0.50f, r.height() * 0.58f)
+        val topRy = min(r.height() * 0.52f, topRx * 0.96f)
+        val radii = floatArrayOf(topRx, topRy, topRx, topRy, bottomRadius, bottomRadius, bottomRadius, bottomRadius)
         out.addRoundRect(r, radii, Path.Direction.CW)
     }
 
