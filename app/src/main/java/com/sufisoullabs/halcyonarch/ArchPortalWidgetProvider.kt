@@ -15,11 +15,12 @@ import java.util.concurrent.Executors
  * True Standalone Living Museum Arch Widget (0.0% app CPU while animating, keeps user's wallpaper).
  *
  * Uses the OnePlus/ColorOS-proven ViewFlipper + read-only ContentProvider pattern:
- *   1. Bakes a seamless 24-frame WebP loop of the active Halcyon world, solar daylight grading,
+ *   1. Bakes a calm 28-frame WebP loop of the active Halcyon world, solar daylight grading,
  *      rippling mirror lake, wish lanterns, and live weather on a background thread.
- *   2. Hands content:// URIs to ViewFlipper (autoStart=true, 12fps) so OxygenOS Launcher itself
- *      animates the widget and pauses automatically when offscreen.
- *   3. Layers a 60fps RenderThread ProgressBar AnimatedVectorDrawable sparkle overlay on top.
+ *   2. Hands content:// URIs to ViewFlipper (autoStart=true, 130ms/frame) so OxygenOS Launcher
+ *      animates the widget at 0% app CPU and pauses automatically when offscreen.
+ *   3. Tapping either sky or lake launches ArchPlayActivity with FLAG_ACTIVITY_NO_ANIMATION so
+ *      the 60fps interactive Arch springs directly out of the widget's exact screen bounds.
  *   4. Guards against ColorOS 16's repeated onAppWidgetOptionsChanged callbacks via signature dedup.
  */
 class ArchPortalWidgetProvider : AppWidgetProvider() {
@@ -51,45 +52,6 @@ class ArchPortalWidgetProvider : AppWidgetProvider() {
                 pushToWidgets(context.applicationContext, intArrayOf(appWidgetId), WidgetBurst.NONE, force = false)
             } finally {
                 pending.finish()
-            }
-        }
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        val appCtx = context.applicationContext
-        when (intent.action) {
-            HalcyonStore.ACTION_SKY_TAP -> {
-                HalcyonStore.dispatchPortalTap(isSky = true)
-                val pending = goAsync()
-                executor.execute {
-                    try {
-                        // Cycle world: Auto (-1) -> Momiji (0) -> Ember (1) -> Fuji (2) -> Auto (-1)
-                        HalcyonStore.update(appCtx) { cfg ->
-                            val next = when (cfg.worldMode) {
-                                -1 -> HalcyonLogic.WORLD_MOMIJI
-                                HalcyonLogic.WORLD_MOMIJI -> HalcyonLogic.WORLD_EMBER
-                                HalcyonLogic.WORLD_EMBER -> HalcyonLogic.WORLD_FUJI
-                                else -> -1
-                            }
-                            cfg.copy(worldMode = next)
-                        }
-                        pushAllWidgets(appCtx, WidgetBurst.METEOR, force = true)
-                    } finally {
-                        pending.finish()
-                    }
-                }
-            }
-            HalcyonStore.ACTION_LAKE_TAP -> {
-                HalcyonStore.dispatchPortalTap(isSky = false)
-                val pending = goAsync()
-                executor.execute {
-                    try {
-                        pushAllWidgets(appCtx, WidgetBurst.RIPPLE, force = true)
-                    } finally {
-                        pending.finish()
-                    }
-                }
             }
         }
     }
@@ -153,7 +115,11 @@ class ArchPortalWidgetProvider : AppWidgetProvider() {
         private fun playPopupIntent(ctx: Context, zone: String, reqCode: Int): PendingIntent {
             val intent = Intent(ctx, ArchPlayActivity::class.java).apply {
                 putExtra(ArchPlayActivity.EXTRA_START_ZONE, zone)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION,
+                )
             }
             return PendingIntent.getActivity(
                 ctx,

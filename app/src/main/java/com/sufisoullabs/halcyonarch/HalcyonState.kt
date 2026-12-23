@@ -86,9 +86,82 @@ object HalcyonLogic {
         else -> floatArrayOf(1.00f, 0.62f, 0.78f)         // Soft Sakura Rose
     }
 
+    /** Cycles between Auto (-1), Momiji (0), Ember (1), and Fuji (2) by +1 or -1. */
+    fun cycleWorld(currentMode: Int, delta: Int = 1): Int {
+        val order = intArrayOf(-1, WORLD_MOMIJI, WORLD_EMBER, WORLD_FUJI)
+        val idx = order.indexOf(currentMode).let { if (it < 0) 0 else it }
+        val next = ((idx + delta) % order.size + order.size) % order.size
+        return order[next]
+    }
+
+    /**
+     * Reconstructs the full widget bounds on screen from a 2-zone widget PendingIntent's
+     * sourceBounds (some launchers report the tapped half-zone, others report the whole widget).
+     */
+    fun reconstructWidgetRect(
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        isSkyZone: Boolean,
+        screenW: Int,
+        screenH: Int,
+    ): IntArray {
+        val w = (right - left).coerceAtLeast(1)
+        val h = (bottom - top).coerceAtLeast(1)
+        val isHalfZone = h < w * 0.65f
+        val fullTop = if (isHalfZone && !isSkyZone) bottom - h * 2 else top
+        val fullBottom = if (isHalfZone && isSkyZone) top + h * 2 else bottom
+        return intArrayOf(
+            left.coerceIn(0, screenW),
+            fullTop.coerceIn(0, screenH),
+            right.coerceIn(0, screenW),
+            fullBottom.coerceIn(0, screenH),
+        )
+    }
+
     fun currentHourOfDay(): Float {
         val cal = Calendar.getInstance()
         return cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60f
+    }
+}
+
+/**
+ * Posture-adaptive auto-centering tilt filter (inspired by Doodle & WeatherWall).
+ * Works whether upright, flat on a desk, or lying in bed: initializes to the user's current
+ * holding angle on wake, outputs responsive wrist-tilt deltas in [-1..+1], and gently
+ * re-centers over ~2.5s if the user changes posture.
+ */
+class AutoCenterTilt(
+    private val sensitivity: Float = 3.6f,
+    private val recenterRatePerSec: Float = 0.36f,
+) {
+    private var initialized = false
+    private var baseX = 0f
+    private var baseY = 5.5f
+    private var lastNs = 0L
+
+    fun reset() {
+        initialized = false
+        lastNs = 0L
+    }
+
+    fun update(gx: Float, gy: Float, timestampNs: Long): Pair<Float, Float> {
+        if (!initialized) {
+            initialized = true
+            baseX = gx
+            baseY = gy
+            lastNs = timestampNs
+            return 0f to 0f
+        }
+        val dt = if (lastNs == 0L) 0.016f else ((timestampNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
+        lastNs = timestampNs
+        val alpha = (dt * recenterRatePerSec).coerceIn(0f, 0.25f)
+        baseX += (gx - baseX) * alpha
+        baseY += (gy - baseY) * alpha
+        val tx = (-(gx - baseX) / sensitivity).coerceIn(-1f, 1f)
+        val ty = ((gy - baseY) / sensitivity).coerceIn(-1f, 1f)
+        return tx to ty
     }
 }
 
@@ -195,5 +268,12 @@ object HalcyonStore {
         HalcyonLogic.WORLD_MOMIJI -> intArrayOf(Color.rgb(26, 22, 43), Color.rgb(77, 42, 60), Color.rgb(35, 23, 39))
         HalcyonLogic.WORLD_EMBER -> intArrayOf(Color.rgb(6, 12, 29), Color.rgb(11, 37, 55), Color.rgb(5, 16, 28))
         else -> intArrayOf(Color.rgb(41, 45, 82), Color.rgb(91, 75, 110), Color.rgb(26, 34, 59))
+    }
+
+    /** Primary, secondary, tertiary Material You palette per Halcyon world. */
+    fun worldAccentColors(worldId: Int): IntArray = when (worldId) {
+        HalcyonLogic.WORLD_MOMIJI -> intArrayOf(Color.rgb(236, 152, 102), Color.rgb(122, 62, 82), Color.rgb(36, 30, 58))
+        HalcyonLogic.WORLD_EMBER -> intArrayOf(Color.rgb(74, 214, 224), Color.rgb(22, 74, 104), Color.rgb(10, 22, 46))
+        else -> intArrayOf(Color.rgb(242, 176, 198), Color.rgb(114, 102, 156), Color.rgb(44, 52, 96))
     }
 }

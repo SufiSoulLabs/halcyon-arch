@@ -275,6 +275,26 @@ object ArchWidgetRenderer {
                     canvas.drawBitmap(lakeFlipped, stripSrc, stripDst, bmpPaint)
                 }
 
+                // Subtle Fresnel depth shading so widget water matches the 60fps AGSL lake closely
+                val lakeDeep = when (worldId) {
+                    HalcyonLogic.WORLD_MOMIJI -> Color.argb(122, 16, 14, 30)
+                    HalcyonLogic.WORLD_EMBER -> Color.argb(132, 4, 18, 30)
+                    else -> Color.argb(112, 16, 24, 52)
+                }
+                val lakeMist = when (worldId) {
+                    HalcyonLogic.WORLD_MOMIJI -> Color.argb(56, 218, 128, 100)
+                    HalcyonLogic.WORLD_EMBER -> Color.argb(46, 32, 92, 114)
+                    else -> Color.argb(48, 86, 98, 140)
+                }
+                fxPaint.shader = LinearGradient(
+                    0f, skyH.toFloat(), 0f, ih.toFloat(),
+                    intArrayOf(lakeMist, Color.TRANSPARENT, lakeDeep),
+                    floatArrayOf(0f, 0.24f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(0f, skyH.toFloat(), iw.toFloat(), ih.toFloat(), fxPaint)
+                fxPaint.shader = null
+
                 // 3. Concentric water ripples ONLY on Rain or explicit Lake Tap (zero clutter at rest!)
                 val glintRgb = when (worldId) {
                     HalcyonLogic.WORLD_MOMIJI -> Triple(255, 220, 162)
@@ -364,13 +384,27 @@ object ArchWidgetRenderer {
 
                 // 6. Subtle Weather (only when active) or sparse drifting sakura petals in Fuji
                 if (rainMode) {
-                    strokePaint.strokeWidth = 1.0f
-                    strokePaint.color = Color.argb(66, 238, 236, 248)
-                    for (i in 0 until 12) {
+                    strokePaint.strokeWidth = 0.95f
+                    strokePaint.color = Color.argb(56, 238, 240, 250)
+                    for (i in 0 until 10) {
                         val progress = (u + (i * 0.173f)) % 1f
-                        val rx = ((i * 59 + 21) % (iw + 20)) - progress * 18f
+                        val rx = ((i * 59 + 21) % (iw + 20)) - progress * 16f
                         val ry = progress * (ih + 20f) - 10f
-                        canvas.drawLine(rx, ry, rx - 2.6f, ry + 13f, strokePaint)
+                        canvas.drawLine(rx, ry, rx - 2.3f, ry + 11f, strokePaint)
+                    }
+                    // 4 calm translucent water beads on the inner glass pane
+                    for (d in 0 until 4) {
+                        val dp = (u + d * 0.27f) % 1f
+                        val dx = iw * (0.20f + d * 0.20f)
+                        val dy = ih * (0.14f + dp * 0.72f)
+                        val dfade = min(1f, dp * 5f) * min(1f, (1f - dp) * 5f)
+                        val dr = 2.2f + (d % 2) * 0.8f
+                        fxPaint.shader = null
+                        fxPaint.color = Color.argb((42 * dfade).toInt(), 225, 238, 255)
+                        oval.set(dx - dr, dy - dr * 1.3f, dx + dr, dy + dr * 1.3f)
+                        canvas.drawOval(oval, fxPaint)
+                        fxPaint.color = Color.argb((105 * dfade).toInt(), 255, 252, 248)
+                        canvas.drawCircle(dx - dr * 0.25f, dy - dr * 0.38f, 0.85f, fxPaint)
                     }
                 } else if (snowMode) {
                     fxPaint.color = Color.argb(150, 244, 250, 255)
@@ -398,7 +432,7 @@ object ArchWidgetRenderer {
                 // 7. Soft curved glass sheen inside arch
                 fxPaint.shader = LinearGradient(
                     0f, 0f, iw * 0.72f, ih * 0.56f,
-                    intArrayOf(Color.argb(44, 255, 252, 244), Color.argb(8, 255, 252, 244), Color.TRANSPARENT),
+                    intArrayOf(Color.argb(46, 255, 252, 244), Color.argb(9, 255, 252, 244), Color.TRANSPARENT),
                     floatArrayOf(0f, 0.34f, 0.68f),
                     Shader.TileMode.CLAMP,
                 )
@@ -406,11 +440,20 @@ object ArchWidgetRenderer {
                 fxPaint.shader = null
                 canvas.restore()
 
-                // 8. Inner optical Fresnel highlight line
-                strokePaint.shader = null
-                strokePaint.strokeWidth = 1.5f
-                strokePaint.color = Color.argb(86, 255, 250, 242)
+                // 8. Curved Liquid-Glass inner optical Fresnel rim matching the 60fps Arch
+                strokePaint.strokeWidth = 1.6f
+                strokePaint.shader = LinearGradient(
+                    innerRect.left, innerRect.top, innerRect.right, innerRect.bottom,
+                    intArrayOf(
+                        Color.argb(170, 255, 252, 244),
+                        Color.argb(56, 255, 250, 242),
+                        Color.argb(110, 255, 248, 236),
+                    ),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
                 canvas.drawPath(innerPath, strokePaint)
+                strokePaint.shader = null
 
                 val outFile = java.io.File(dir, "f_$k.webp")
                 FileOutputStream(outFile).use { fos ->

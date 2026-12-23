@@ -424,5 +424,9 @@ half4 main(float2 fragCoord) {
 
     float3 filmic = col / (1.0 + max(col - 0.76, 0.0) * 0.46);
     float3 contrasted = mix(filmic, filmic * filmic * (3.0 - 2.0 * filmic), 0.10);
-    return half4(half3(clamp(contrasted, 0.0, 1.0)), 1.0);
+    // Subtle triangular-PDF OLED dithering eliminates 8-bit twilight/night banding on AMOLED
+    float d1 = hash12(fragCoord + fract(uTime * 0.37) * 19.3);
+    float d2 = hash12(fragCoord * 1.13 + 7.1);
+    float dither = (d1 + d2 - 1.0) / 255.0;
+    return half4(half3(clamp(contrasted + dither, 0.0, 1.0)), 1.0);
 }

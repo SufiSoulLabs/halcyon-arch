@@ -1,7 +1,10 @@
 package com.sufisoullabs.halcyonarch
 
+import android.app.WallpaperColors
 import android.app.WallpaperManager
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -16,7 +19,10 @@ import kotlin.math.abs
 
 /**
  * Hardware-accelerated AGSL live wallpaper engine for OxygenOS / Android 13-16.
- * Guarantees 0.0% CPU & GPU when hidden (app open or screen off) and auto-freezes on Battery Saver.
+ *
+ * Guarantees 0.0% CPU & GPU when hidden (app open or screen off), auto-freezes on Battery Saver,
+ * adapts 3D tilt naturally to any holding posture, breathes subtly with OxygenOS unlock/shade zoom
+ * (`onZoomChanged`), and reports active world or custom-photo Material You colors (`onComputeColors`).
  */
 class HalcyonWallpaperService : WallpaperService() {
 
@@ -28,8 +34,10 @@ class HalcyonWallpaperService : WallpaperService() {
         private var sensorManager: SensorManager? = null
         private var gravitySensor: Sensor? = null
         private var powerManager: PowerManager? = null
+        private val autoTilt = AutoCenterTilt(sensitivity = 4.0f, recenterRatePerSec = 0.32f)
 
         private var config: HalcyonConfig = HalcyonConfig()
+        private var lastColorWorld = -1
         private var visible = false
         private var running = false
         private var surfaceW = 0
@@ -37,6 +45,8 @@ class HalcyonWallpaperService : WallpaperService() {
         private var lastFrameNanos = 0L
         private var lastDrawnNanos = 0L
         private var pageOffsetPx = 0f
+        private var zoomAmount = 0f
+        private var targetZoomAmount = 0f
 
         private var downX = 0f
         private var downY = 0f
@@ -44,6 +54,7 @@ class HalcyonWallpaperService : WallpaperService() {
 
         private val onConfigChanged: () -> Unit = {
             config = HalcyonStore.load(applicationContext)
+            runCatching { notifyColorsChanged() }
             if (visible && !running) drawOnce()
         }
 
@@ -87,11 +98,53 @@ class HalcyonWallpaperService : WallpaperService() {
             pageOffsetPx = if (xOffsetStep in 0.01f..0.99f) (0.5f - xOffset) * surfaceW * 0.14f else 0f
         }
 
+        override fun onZoomChanged(zoom: Float) {
+            super.onZoomChanged(zoom)
+            targetZoomAmount = zoom.coerceIn(0f, 1f)
+            if (visible && !running) {
+                zoomAmount = targetZoomAmount
+                drawOnce()
+            }
+        }
+
+        override fun onComputeColors(): WallpaperColors {
+            val cfg = HalcyonStore.load(applicationContext)
+            // If user picked their own Gallery photo, extract Material You colors from it!
+            if (cfg.hasCustomBg) {
+                val file = HalcyonStore.customBgFile(applicationContext)
+                if (file.isFile) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                    val thumb = runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
+                    if (thumb != null) {
+                        return try {
+                            WallpaperColors.fromBitmap(thumb)
+                        } finally {
+                            thumb.recycle()
+                        }
+                    }
+                }
+            }
+            val worldId = HalcyonLogic.resolveWorld(cfg.worldMode, HalcyonLogic.currentHourOfDay())
+            lastColorWorld = worldId
+            val accent = HalcyonStore.worldAccentColors(worldId)
+            return WallpaperColors(
+                Color.valueOf(accent[0]),
+                Color.valueOf(accent[1]),
+                Color.valueOf(accent[2]),
+                WallpaperColors.HINT_SUPPORTS_DARK_THEME,
+            )
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
             super.onVisibilityChanged(visible)
             this.visible = visible
             if (visible) {
                 config = HalcyonStore.load(applicationContext)
+                val activeWorld = HalcyonLogic.resolveWorld(config.worldMode, HalcyonLogic.currentHourOfDay())
+                if (lastColorWorld != -1 && lastColorWorld != activeWorld) {
+                    lastColorWorld = activeWorld
+                    runCatching { notifyColorsChanged() }
+                }
                 startLoop()
             } else {
                 stopLoop()
@@ -107,6 +160,7 @@ class HalcyonWallpaperService : WallpaperService() {
             }
             if (running) return
             running = true
+            autoTilt.reset()
             lastFrameNanos = 0L
             lastDrawnNanos = 0L
             gravitySensor?.let { s ->
@@ -135,6 +189,7 @@ class HalcyonWallpaperService : WallpaperService() {
                 val dtSec = if (lastFrameNanos == 0L) 0f else (frameTimeNanos - lastFrameNanos) / 1_000_000_000f
                 lastFrameNanos = frameTimeNanos
                 lastDrawnNanos = frameTimeNanos
+                zoomAmount += (targetZoomAmount - zoomAmount) * (dtSec * 10f).coerceIn(0f, 1f)
                 drawFrame(dtSec)
             }
             choreographer.postFrameCallback(this)
@@ -151,7 +206,8 @@ class HalcyonWallpaperService : WallpaperService() {
                 ?: runCatching { holder.lockCanvas() }.getOrNull()
                 ?: return
             try {
-                renderer.render(canvas, surfaceW, surfaceH, dtSec, config, pageOffsetPx)
+                val zoomScale = 1f - zoomAmount * 0.055f
+                renderer.render(canvas, surfaceW, surfaceH, dtSec, config, pageOffsetPx, drawBackground = true, zoomScale = zoomScale)
             } finally {
                 runCatching { holder.unlockCanvasAndPost(canvas) }
             }
@@ -195,9 +251,7 @@ class HalcyonWallpaperService : WallpaperService() {
         }
 
         override fun onSensorChanged(event: SensorEvent) {
-            // Normalize phone tilt (portrait): X tilts left/right, Y tilts pitch around ~45deg natural holding angle
-            val tx = (-event.values[0] / 6.5f).coerceIn(-1f, 1f)
-            val ty = ((event.values[1] - 5.5f) / 6.5f).coerceIn(-1f, 1f)
+            val (tx, ty) = autoTilt.update(event.values[0], event.values[1], event.timestamp)
             renderer.setTiltTarget(tx, ty)
         }
 

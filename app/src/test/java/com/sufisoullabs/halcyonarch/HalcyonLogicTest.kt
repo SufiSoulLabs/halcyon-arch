@@ -77,4 +77,52 @@ class HalcyonLogicTest {
         assertEquals("Sub-dp ColorOS jitter must snap to same canvas size", broad4x3, jitter4x3)
         assertTrue("Pixel area stays bounded for launcher RAM", broad4x3.first * broad4x3.second <= 210_000)
     }
+
+    @Test
+    fun autoCenterTiltCentersInAnyPostureAndRecoversSmoothly() {
+        val tilt = AutoCenterTilt(sensitivity = 3.5f, recenterRatePerSec = 0.5f)
+        // Lying in bed: phone held nearly horizontal (gy = -2.0 instead of +5.5)
+        val initial = tilt.update(0.2f, -2.0f, 1_000_000_000L)
+        assertEquals(0f, initial.first, 0.001f)
+        assertEquals(0f, initial.second, 0.001f)
+
+        // Slight wrist roll right -> immediate responsive parallax output
+        val rolled = tilt.update(-1.8f, -2.0f, 1_020_000_000L)
+        assertTrue("Tilting wrist should respond cleanly, got ${rolled.first}", rolled.first > 0.45f)
+
+        // Holding the new posture steadily gently re-centers toward 0
+        var last = rolled
+        var ts = 1_020_000_000L
+        repeat(120) {
+            ts += 50_000_000L
+            last = tilt.update(-1.8f, -2.0f, ts)
+        }
+        assertTrue("Steady posture should re-center near 0, got ${last.first}", kotlin.math.abs(last.first) < 0.1f)
+    }
+
+    @Test
+    fun worldCyclingWrapsBothDirections() {
+        assertEquals(HalcyonLogic.WORLD_MOMIJI, HalcyonLogic.cycleWorld(-1, +1))
+        assertEquals(HalcyonLogic.WORLD_FUJI, HalcyonLogic.cycleWorld(-1, -1))
+        assertEquals(-1, HalcyonLogic.cycleWorld(HalcyonLogic.WORLD_FUJI, +1))
+        assertEquals(HalcyonLogic.WORLD_EMBER, HalcyonLogic.cycleWorld(HalcyonLogic.WORLD_FUJI, -1))
+    }
+
+    @Test
+    fun reconstructWidgetRectHandlesHalfZoneAndFullBounds() {
+        // Half-zone sky tap (800x360) expands downward to full 800x720 widget
+        val sky = HalcyonLogic.reconstructWidgetRect(100, 300, 900, 660, isSkyZone = true, screenW = 1080, screenH = 2400)
+        assertEquals(300, sky[1])
+        assertEquals(1020, sky[3])
+
+        // Half-zone lake tap (800x360) expands upward to full 800x720 widget
+        val lake = HalcyonLogic.reconstructWidgetRect(100, 660, 900, 1020, isSkyZone = false, screenW = 1080, screenH = 2400)
+        assertEquals(300, lake[1])
+        assertEquals(1020, lake[3])
+
+        // Full widget bounds already tall enough -> preserved untouched
+        val full = HalcyonLogic.reconstructWidgetRect(100, 300, 900, 1020, isSkyZone = true, screenW = 1080, screenH = 2400)
+        assertEquals(300, full[1])
+        assertEquals(1020, full[3])
+    }
 }

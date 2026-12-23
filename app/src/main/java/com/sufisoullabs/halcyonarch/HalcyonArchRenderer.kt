@@ -8,6 +8,7 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -15,6 +16,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.media.AudioManager
 import android.os.SystemClock
 import kotlin.math.PI
@@ -22,13 +24,12 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Shared Museum Arch + Halcyon AGSL RuntimeShader renderer used by both HalcyonWallpaperService
- * and MainActivity's live setup preview.
+ * Shared Museum Arch + Halcyon AGSL RuntimeShader renderer used by HalcyonWallpaperService,
+ * ArchPlayActivity (Tap-to-Play floating arch), and MainActivity's live setup preview.
  *
  * Battery discipline:
  *  - Only 1 decoded Halcyon sky Bitmap (~4 MB) is kept in RAM at any time.
@@ -40,6 +41,7 @@ class HalcyonArchRenderer(private val context: Context) {
 
     private data class Lantern(var x: Float, var y: Float, var vy: Float, var sway: Float, var scale: Float)
     private data class Mote(var x: Float, var y: Float, val r: Float, val rot: Float)
+    private data class GlassDrop(var x: Float, var y: Float, var r: Float, var speed: Float, var phase: Float)
 
     private val shaderSrc: String = context.assets.open("halcyon.agsl").bufferedReader().use { it.readText() }
     private var runtimeShader: RuntimeShader? = runCatching { RuntimeShader(shaderSrc) }.getOrNull()
@@ -66,6 +68,7 @@ class HalcyonArchRenderer(private val context: Context) {
     private var tiltY = 0f
     private var targetTiltX = 0f
     private var targetTiltY = 0f
+    private var worldFadeAlpha = 0f
 
     // 4 world-space water ripples [wx, wz, spawnTime, strength] + 1 user-summoned meteor
     private val ripples = Array(4) { floatArrayOf(0f, -10f, -20f, 0f) }
@@ -78,11 +81,22 @@ class HalcyonArchRenderer(private val context: Context) {
         Lantern(0.52f, 0.24f, 0.014f, 4.0f, 0.58f),
     )
 
-    private val motes = Array(24) { i ->
+    private val motes = Array(20) { i ->
         Mote(((i * 37 + 13) % 100) / 100f, ((i * 53 + 19) % 100) / 100f, 1.4f + (i % 3) * 0.85f, i * 1.1f)
     }
 
-    // Reusable Paints & Paths (zero per-frame allocations!)
+    // 8 calm, translucent raindrops beading gently on the curved glass pane when Rain is active
+    private val glassDrops = Array(8) { i ->
+        GlassDrop(
+            x = 0.14f + ((i * 29 + 7) % 72) / 100f,
+            y = ((i * 41 + 11) % 90) / 100f,
+            r = 3.2f + (i % 3) * 1.35f,
+            speed = 0.022f + (i % 4) * 0.008f,
+            phase = i * 1.7f,
+        )
+    }
+
+    // Reusable Paints, Paths & Rim Shader Cache (zero per-frame allocations!)
     private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wallPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -94,6 +108,10 @@ class HalcyonArchRenderer(private val context: Context) {
     private val archInnerRect = RectF()
     private val srcRect = Rect()
     private val dstRectF = RectF()
+    private val rimMatrix = Matrix()
+    private var rimSweep: SweepGradient? = null
+    private var rimCenterX = -1f
+    private var rimCenterY = -1f
 
     var lastArchRect: RectF = RectF()
         private set
@@ -127,28 +145,36 @@ class HalcyonArchRenderer(private val context: Context) {
         spawnLakeRipple(normX, max(0.58f, normY), archW, archH)
     }
 
-    fun handleScreenTap(screenX: Float, screenY: Float): Boolean {
+    /** Returns 1 for sky tap (meteor), 2 for lake tap (lantern+ripple), 0 if outside arch. */
+    fun handleScreenTap(screenX: Float, screenY: Float): Int {
         val r = lastArchRect
-        if (r.width() <= 1f || r.height() <= 1f) return false
-        if (!r.contains(screenX, screenY)) return false
+        if (r.width() <= 1f || r.height() <= 1f) return 0
+        if (!r.contains(screenX, screenY)) return 0
         val nx = ((screenX - r.left) / r.width()).coerceIn(0f, 1f)
         val ny = ((screenY - r.top) / r.height()).coerceIn(0f, 1f)
-        if (ny < 0.52f) summonMeteor(nx, ny) else releaseLantern(nx, ny, r.width(), r.height())
-        return true
+        return if (ny < 0.52f) {
+            summonMeteor(nx, ny)
+            1
+        } else {
+            releaseLantern(nx, ny, r.width(), r.height())
+            2
+        }
     }
 
-    /** Gently ripples the lake under a moving finger while playing in the floating arch. */
-    fun handleScreenDrag(screenX: Float, screenY: Float) {
+    /** Gently ripples the lake under a moving finger while playing in the floating arch. Returns true when a new ripple spawns. */
+    fun handleScreenDrag(screenX: Float, screenY: Float): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (now - lastDragRippleMs < 135L) return
+        if (now - lastDragRippleMs < 135L) return false
         val r = lastArchRect
-        if (r.width() <= 1f || r.height() <= 1f || !r.contains(screenX, screenY)) return
+        if (r.width() <= 1f || r.height() <= 1f || !r.contains(screenX, screenY)) return false
         val nx = ((screenX - r.left) / r.width()).coerceIn(0f, 1f)
         val ny = ((screenY - r.top) / r.height()).coerceIn(0f, 1f)
         if (ny >= 0.52f) {
             lastDragRippleMs = now
             spawnLakeRipple(nx, ny, r.width(), r.height())
+            return true
         }
+        return false
     }
 
     private fun spawnLakeRipple(normX: Float, normY: Float, archW: Float, archH: Float) {
@@ -171,6 +197,7 @@ class HalcyonArchRenderer(private val context: Context) {
 
     private fun ensureWorldLoaded(worldId: Int) {
         if (activeWorldId == worldId && activeBitmap != null) return
+        val switching = activeWorldId != -1 && activeWorldId != worldId
         val resId = when (worldId) {
             HalcyonLogic.WORLD_MOMIJI -> R.drawable.sky_momiji
             HalcyonLogic.WORLD_EMBER -> R.drawable.sky_ember
@@ -181,6 +208,7 @@ class HalcyonArchRenderer(private val context: Context) {
         activeBitmap?.recycle()
         activeBitmap = bmp
         activeWorldId = worldId
+        if (switching) worldFadeAlpha = 0.85f
         runtimeShader?.let { sh ->
             sh.setInputShader("uSkyTex", BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
             sh.setFloatUniform("uTexSize", bmp.width.toFloat(), bmp.height.toFloat())
@@ -287,6 +315,7 @@ class HalcyonArchRenderer(private val context: Context) {
         config: HalcyonConfig,
         xPageOffsetPx: Float = 0f,
         drawBackground: Boolean = true,
+        zoomScale: Float = 1f,
     ) {
         if (width <= 0 || height <= 0) return
         val dt = dtSec.coerceIn(0f, 0.05f)
@@ -307,21 +336,23 @@ class HalcyonArchRenderer(private val context: Context) {
 
         // Advance motion state
         timeSec += dt
-        camZ -= dt * (1.2f + beatPulse * 1.4f)
+        camZ -= dt * (1.2f + beatPulse * 0.9f)
         tiltX += (targetTiltX - tiltX) * min(1f, dt * 7f)
         tiltY += (targetTiltY - tiltY) * min(1f, dt * 7f)
+        if (worldFadeAlpha > 0f) {
+            worldFadeAlpha = max(0f, worldFadeAlpha - dt * 2.6f)
+        }
 
         val weatherActive = config.forceWeatherPreview || config.weatherKind != WeatherKind.CLEAR
         weatherMix += ((if (weatherActive) 1f else 0f) - weatherMix) * min(1f, dt * 3f)
 
+        // Calm, organic dual-harmonic music glow swell (no repetitive auto-ripple spam)
         if (musicActive) {
-            musicPhase += dt * 1.45f * (PI.toFloat() * 2f)
-            beatPulse = (0.5f + 0.5f * sin(musicPhase)).pow(4)
-            if (beatPulse > 0.96f && dt > 0f && lastArchRect.width() > 1f) {
-                spawnLakeRipple(0.5f, 0.72f, lastArchRect.width(), lastArchRect.height())
-            }
+            musicPhase += dt * 0.78f * (PI.toFloat() * 2f)
+            val swell = 0.52f + 0.30f * sin(musicPhase) + 0.18f * sin(musicPhase * 1.618f)
+            beatPulse += (swell.coerceIn(0f, 1f) - beatPulse) * min(1f, dt * 4.5f)
         } else {
-            beatPulse *= max(0f, 1f - dt * 5f)
+            beatPulse *= max(0f, 1f - dt * 4f)
         }
 
         // 1. Draw cached wallpaper (user's chosen photo or soft Halcyon wash) unless floating popup mode
@@ -336,8 +367,9 @@ class HalcyonArchRenderer(private val context: Context) {
         }
 
         // 2. Compute Museum Arch geometry (proportional ~1:1.27 cathedral gallery arch)
-        val archW = width * config.archWidthFrac
-        val archH = min(archW * 1.27f, height * (if (drawBackground) 0.56f else 0.72f))
+        val zScale = zoomScale.coerceIn(0.86f, 1.08f)
+        val archW = width * config.archWidthFrac * zScale
+        val archH = min(archW * 1.27f, height * (if (drawBackground) 0.56f else 0.72f) * zScale)
         val cx = width * 0.5f + xPageOffsetPx
         val cy = height * config.archCenterY
         archOuterRect.set(cx - archW * 0.5f, cy - archH * 0.5f, cx + archW * 0.5f, cy + archH * 0.5f)
@@ -353,8 +385,8 @@ class HalcyonArchRenderer(private val context: Context) {
         buildArchPath(archOuterPath, archOuterRect, bottomRadius = archW * 0.10f)
         buildArchPath(archInnerPath, archInnerRect, bottomRadius = archW * 0.068f)
 
-        // 3. Sculpted Museum Arch Outer Shadow & Bezel
-        drawArchBezel(canvas, config.finish)
+        // 3. Sculpted Museum Arch Outer Shadow & Liquid-Glass Tilt-Reactive Bezel
+        drawArchBezel(canvas, config.finish, cx, cy)
 
         // 4. Clipped Living Halcyon AGSL Shader + Lanterns & Weather inside the Arch aperture
         canvas.save()
@@ -394,13 +426,43 @@ class HalcyonArchRenderer(private val context: Context) {
 
         drawForegroundLife(canvas, iw, ih, dt, worldId, config.weatherKind)
         drawGlassSheenAndNiche(canvas, iw, ih)
+
+        // Smooth silk dissolve veil on world switch
+        if (worldFadeAlpha > 0.01f) {
+            fgPaint.shader = null
+            fgPaint.color = Color.argb((worldFadeAlpha * 165f).toInt().coerceIn(0, 180), 12, 14, 24)
+            canvas.drawRect(0f, 0f, iw, ih, fgPaint)
+        }
         canvas.restore()
 
-        // Crisp inner optical Fresnel rim line (LiquidDock-inspired)
-        strokePaint.shader = null
-        strokePaint.strokeWidth = max(2f, archW * 0.004f)
-        strokePaint.color = Color.argb(88, 255, 250, 242)
+        // Tilt-driven inner optical Fresnel rim (Liquid-Glass specular curve)
+        ensureRimShader(cx, cy)
+        rimMatrix.setRotate(-52f + tiltX * 54f - tiltY * 26f, cx, cy)
+        rimSweep?.setLocalMatrix(rimMatrix)
+        strokePaint.shader = rimSweep
+        strokePaint.strokeWidth = max(2.2f, archW * 0.0044f)
+        strokePaint.color = Color.WHITE
         canvas.drawPath(archInnerPath, strokePaint)
+        strokePaint.shader = null
+    }
+
+    private fun ensureRimShader(cx: Float, cy: Float) {
+        if (rimSweep != null && kotlin.math.abs(cx - rimCenterX) < 1f && kotlin.math.abs(cy - rimCenterY) < 1f) return
+        rimCenterX = cx
+        rimCenterY = cy
+        rimSweep = SweepGradient(
+            cx,
+            cy,
+            intArrayOf(
+                Color.argb(195, 255, 252, 245),
+                Color.argb(65, 255, 250, 242),
+                Color.argb(22, 220, 230, 255),
+                Color.argb(115, 255, 248, 236),
+                Color.argb(30, 220, 230, 255),
+                Color.argb(195, 255, 252, 245),
+            ),
+            floatArrayOf(0f, 0.16f, 0.38f, 0.56f, 0.78f, 1f),
+        )
     }
 
     private fun buildArchPath(out: Path, r: RectF, bottomRadius: Float) {
@@ -410,7 +472,7 @@ class HalcyonArchRenderer(private val context: Context) {
         out.addRoundRect(r, radii, Path.Direction.CW)
     }
 
-    private fun drawArchBezel(canvas: Canvas, finish: ArchFinish) {
+    private fun drawArchBezel(canvas: Canvas, finish: ArchFinish, cx: Float, cy: Float) {
         // Soft outer drop shadow
         bezelPaint.shader = null
         bezelPaint.color = Color.argb(128, 4, 6, 14)
@@ -432,18 +494,22 @@ class HalcyonArchRenderer(private val context: Context) {
         } else {
             LinearGradient(
                 archOuterRect.left, archOuterRect.top, archOuterRect.right, archOuterRect.bottom,
-                intArrayOf(Color.argb(165, 86, 92, 114), Color.argb(215, 24, 27, 40), Color.argb(238, 10, 12, 20)),
+                intArrayOf(Color.argb(175, 92, 98, 122), Color.argb(218, 24, 27, 40), Color.argb(240, 10, 12, 20)),
                 floatArrayOf(0f, 0.42f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
         canvas.drawPath(archOuterPath, bezelPaint)
 
-        // Outer hairline highlight
-        strokePaint.shader = null
-        strokePaint.strokeWidth = 2.2f
-        strokePaint.color = if (finish == ArchFinish.TRAVERTINE) Color.argb(190, 255, 255, 255) else Color.argb(96, 255, 255, 255)
+        // Tilt-driven Liquid Glass outer rim specular shimmer
+        ensureRimShader(cx, cy)
+        rimMatrix.setRotate(-38f + tiltX * 48f - tiltY * 22f, cx, cy)
+        rimSweep?.setLocalMatrix(rimMatrix)
+        strokePaint.shader = rimSweep
+        strokePaint.strokeWidth = if (finish == ArchFinish.TRAVERTINE) 2.6f else 2.4f
+        strokePaint.color = Color.WHITE
         canvas.drawPath(archOuterPath, strokePaint)
+        strokePaint.shader = null
     }
 
     private fun drawForegroundLife(canvas: Canvas, w: Float, h: Float, dt: Float, worldId: Int, weatherKind: WeatherKind) {
@@ -453,7 +519,7 @@ class HalcyonArchRenderer(private val context: Context) {
         val it = lanterns.listIterator()
         while (it.hasNext()) {
             val l = it.next()
-            l.y -= l.vy * (1f + beatPulse * 0.55f) * dt
+            l.y -= l.vy * (1f + beatPulse * 0.42f) * dt
             if (l.y < -0.06f) {
                 if (lanterns.size <= 3) {
                     l.y = 0.54f
@@ -468,7 +534,7 @@ class HalcyonArchRenderer(private val context: Context) {
             val fade = min(1f, l.y * 5f) * min(1f, (0.62f - l.y) * 8f)
             if (fade <= 0.02f) continue
 
-            val rad = (w * 0.052f + beatPulse * w * 0.018f) * l.scale
+            val rad = (w * 0.052f + beatPulse * w * 0.016f) * l.scale
             val glowColor = if (worldId == HalcyonLogic.WORLD_EMBER) {
                 Color.argb((210 * fade).toInt(), 130, 242, 245)
             } else {
@@ -505,32 +571,32 @@ class HalcyonArchRenderer(private val context: Context) {
             }
         }
 
-        // 2. World Motes & Real Weather Particles (Rain / Twilight Snow / Sakura Petals / Bioluminescent Sparks)
+        // 2. World Motes & Real Weather Particles (Rain + Glass Beads / Snow / Sakura / Fireflies)
         fgPaint.shader = null
         val rainMode = (weatherKind == WeatherKind.RAIN || (worldId == HalcyonLogic.WORLD_MOMIJI && weatherMix > 0.1f)) && weatherMix > 0.05f
         val snowMode = (weatherKind == WeatherKind.SNOW || (worldId == HalcyonLogic.WORLD_FUJI && weatherMix > 0.1f)) && weatherMix > 0.05f
 
         for (m in motes) {
             if (rainMode) {
-                m.y += (0.58f + m.r * 0.07f) * dt
-                m.x -= 0.08f * dt
+                m.y += (0.52f + m.r * 0.06f) * dt
+                m.x -= 0.07f * dt
                 if (m.y > 1.05f) { m.y = -0.05f; m.x = Random.nextFloat() * 1.15f }
-                fgPaint.color = Color.argb((74 * weatherMix).toInt(), 240, 238, 248)
-                fgPaint.strokeWidth = max(1.6f, w * 0.0032f)
+                fgPaint.color = Color.argb((54 * weatherMix).toInt(), 238, 240, 250)
+                fgPaint.strokeWidth = max(1.3f, w * 0.0026f)
                 val mx = m.x * w; val my = m.y * h
-                canvas.drawLine(mx, my, mx - w * 0.01f, my + h * 0.042f, fgPaint)
+                canvas.drawLine(mx, my, mx - w * 0.009f, my + h * 0.036f, fgPaint)
             } else if (worldId == HalcyonLogic.WORLD_FUJI || snowMode) {
-                m.y += (if (snowMode) 0.078f else 0.042f) * (1f + beatPulse * 0.35f) * dt
-                m.x += (sin(timeSec * 1.1f + m.rot) * 0.045f + 0.016f) * dt
+                m.y += (if (snowMode) 0.074f else 0.040f) * (1f + beatPulse * 0.28f) * dt
+                m.x += (sin(timeSec * 1.1f + m.rot) * 0.042f + 0.015f) * dt
                 if (m.y > 1.04f) { m.y = -0.04f; m.x = Random.nextFloat() }
                 if (m.x > 1.04f) m.x = -0.04f
                 val mx = m.x * w + px * 0.5f; val my = m.y * h
-                val pr = m.r * (w * 0.0042f)
+                val pr = m.r * (w * 0.0040f)
                 if (snowMode && m.r > 2.0f) {
-                    fgPaint.color = Color.argb((195 * weatherMix).toInt(), 244, 250, 255)
+                    fgPaint.color = Color.argb((190 * weatherMix).toInt(), 244, 250, 255)
                     canvas.drawCircle(mx, my, pr * 0.85f, fgPaint)
                 } else {
-                    fgPaint.color = Color.argb(198, 255, 214, 226)
+                    fgPaint.color = Color.argb(192, 255, 214, 226)
                     canvas.save()
                     canvas.translate(mx, my)
                     canvas.rotate(((m.rot + timeSec * 0.8f) * 57.3f))
@@ -539,26 +605,69 @@ class HalcyonArchRenderer(private val context: Context) {
                     canvas.restore()
                 }
             } else {
-                m.y -= (0.025f + m.r * 0.008f) * (1f + beatPulse * 0.45f) * dt
-                m.x += sin(timeSec * 0.9f + m.rot) * 0.03f * dt
+                m.y -= (0.024f + m.r * 0.007f) * (1f + beatPulse * 0.35f) * dt
+                m.x += sin(timeSec * 0.9f + m.rot) * 0.028f * dt
                 if (m.y < -0.04f) { m.y = 1.04f; m.x = Random.nextFloat() }
-                val alpha = ((0.30f + 0.42f * (0.5f + 0.5f * sin(timeSec * 2.1f + m.rot))) * (0.7f + beatPulse * 0.3f)).coerceIn(0f, 0.92f)
+                val alpha = ((0.28f + 0.40f * (0.5f + 0.5f * sin(timeSec * 2.0f + m.rot))) * (0.74f + beatPulse * 0.26f)).coerceIn(0f, 0.88f)
                 fgPaint.color = if (worldId == HalcyonLogic.WORLD_EMBER) {
                     Color.argb((alpha * 255).toInt(), 148, 246, 250)
                 } else {
                     Color.argb((alpha * 255).toInt(), 255, 198, 134)
                 }
-                canvas.drawCircle(m.x * w + px * 0.5f, m.y * h, m.r * (w * 0.0036f), fgPaint)
+                canvas.drawCircle(m.x * w + px * 0.5f, m.y * h, m.r * (w * 0.0034f), fgPaint)
             }
+        }
+
+        // 3. Calm translucent raindrops beading gently on the glass pane during Rain
+        if (rainMode && weatherMix > 0.12f) {
+            drawGlassDroplets(canvas, w, h, dt)
+        }
+    }
+
+    private fun drawGlassDroplets(canvas: Canvas, w: Float, h: Float, dt: Float) {
+        val scale = (w / 620f).coerceIn(0.6f, 1.5f)
+        for (d in glassDrops) {
+            // Subtle slip-stick surface-tension glide down the glass
+            val slip = 0.35f + 0.65f * max(0f, sin(timeSec * 0.85f + d.phase))
+            d.y += d.speed * slip * dt
+            if (d.y > 0.94f) {
+                d.y = 0.08f + Random.nextFloat() * 0.14f
+                d.x = 0.14f + Random.nextFloat() * 0.72f
+            }
+            val fade = min(1f, (d.y - 0.06f) * 8f).coerceAtLeast(0f) * min(1f, (0.96f - d.y) * 8f).coerceAtLeast(0f) * weatherMix
+            if (fade <= 0.03f) continue
+            val dx = d.x * w + tiltX * 4f
+            val dy = d.y * h
+            val rx = d.r * scale
+            val ry = rx * 1.32f
+
+            // Soft dark meniscus shadow underneath droplet
+            fgPaint.shader = null
+            fgPaint.color = Color.argb((46 * fade).toInt(), 6, 10, 22)
+            dstRectF.set(dx - rx, dy - ry + rx * 0.32f, dx + rx, dy + ry + rx * 0.32f)
+            canvas.drawOval(dstRectF, fgPaint)
+
+            // Translucent glass-lens body
+            fgPaint.color = Color.argb((44 * fade).toInt(), 225, 236, 255)
+            dstRectF.set(dx - rx, dy - ry, dx + rx, dy + ry)
+            canvas.drawOval(dstRectF, fgPaint)
+
+            // Lower refracted caustic crescent + upper pinpoint specular highlight
+            fgPaint.color = Color.argb((112 * fade).toInt(), 255, 252, 248)
+            canvas.drawCircle(dx - rx * 0.28f, dy - ry * 0.34f, max(1.1f, rx * 0.28f), fgPaint)
+            fgPaint.color = Color.argb((74 * fade).toInt(), 215, 240, 255)
+            dstRectF.set(dx - rx * 0.55f, dy + ry * 0.25f, dx + rx * 0.55f, dy + ry * 0.75f)
+            canvas.drawOval(dstRectF, fgPaint)
         }
     }
 
     private fun drawGlassSheenAndNiche(canvas: Canvas, w: Float, h: Float) {
         // Subtle tilted specular glass sheen across upper-left curve
-        val ox = tiltX * w * 0.18f
+        val ox = tiltX * w * 0.20f
+        val oy = tiltY * h * 0.08f
         fgPaint.shader = LinearGradient(
-            ox, 0f, w * 0.72f + ox, h * 0.58f,
-            intArrayOf(Color.argb(58, 255, 252, 244), Color.argb(10, 255, 252, 244), Color.TRANSPARENT),
+            ox, oy, w * 0.72f + ox, h * 0.58f + oy,
+            intArrayOf(Color.argb(62, 255, 252, 244), Color.argb(12, 255, 252, 244), Color.TRANSPARENT),
             floatArrayOf(0f, 0.35f, 0.70f),
             Shader.TileMode.CLAMP,
         )
